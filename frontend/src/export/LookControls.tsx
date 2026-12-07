@@ -44,6 +44,7 @@ const OVERLAYS: [BoolKey, string][] = [
   ['showHeader', 'Top bar'], ['showFxPanel', 'FX strip'], ['showFooter', 'Footer'], ['showWordmark', 'Wordmark'],
 ];
 const LAYOUTS = ['stack', 'side', 'grid', 'spotlight', 'vertical', 'mirror'] as const;
+const STACK_ALIGNMENTS = ['top', 'center', 'bottom'] as const;
 const VIEWS = ['wave', 'bars', 'ring', 'none'] as const;
 const FONTS: { id: ClipLook['fontFace']; label: string; family: string }[] = [
   { id: 'sf', label: 'SF Pro', family: 'system-ui, -apple-system, sans-serif' },
@@ -127,8 +128,10 @@ export function LookControls({ look, onChange, overrides, onClear, onCaption, ch
       </section>
       <div className="lk-cols">
         <div className="lk-col">
-          {card('Decks', ['deckLayout', 'deckView', 'laneFrame', 'deckVisibility'], <>
+          {card('Decks', ['deckLayout', 'stackAlignment', 'deckView', 'laneFrame', 'deckVisibility'], <>
             {seg('deckLayout', 'Layout', opt(LAYOUTS))}
+            {(look.deckLayout === 'stack' && look.composite !== 'stage' && look.deckView !== 'none' || has('stackAlignment'))
+              && seg('stackAlignment', 'Stack align', opt(STACK_ALIGNMENTS))}
             {seg('deckView', 'View', VIEWS.map((id) => ({ id, label: id === 'none' ? 'Viz' : cap(id), title: id === 'none' ? 'Visualizer only (lower third)' : undefined })))}
             {seg('laneFrame', 'Lanes', [{ id: 'bare', label: 'Full-bleed' }, { id: 'cards', label: 'Cards' }])}
             {seg('deckVisibility', 'Show', [{ id: 'audible', label: 'Audible' }, { id: 'all', label: 'All decks' }])}

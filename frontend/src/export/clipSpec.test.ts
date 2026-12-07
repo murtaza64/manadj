@@ -80,4 +80,13 @@ describe('clipSpec', () => {
     expect(parseClipSpecFile(JSON.stringify({ source: s.source, fps: 60 })).fps).toBe(60);
     expect(() => parseClipSpecFile('{"fps":30}')).toThrow();
   });
+  it('defaults Stack alignment to center and carries scene overrides in portable clips', () => {
+    const legacy = parseClipSpecFile(JSON.stringify({ source: spec.source }));
+    expect(legacy.look.stackAlignment).toBe('center');
+    legacy.look.stackAlignment = 'bottom';
+    legacy.viz.cues.push({ atSec: 10, presetId: 'nova', look: { stackAlignment: 'top' } });
+    const restored = parseClipSpecFile(clipSpecFile(legacy));
+    expect(lookAt(restored, 9).stackAlignment).toBe('bottom');
+    expect(lookAt(restored, 11).stackAlignment).toBe('top');
+  });
 });

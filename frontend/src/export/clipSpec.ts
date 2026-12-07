@@ -138,6 +138,7 @@ export interface ClipLook {
    * in columns) and mirror (each wave's history flows outward from a
    * centre playhead, both halves). */
   deckLayout: DeckLayout;
+  stackAlignment: 'top' | 'center' | 'bottom';
   /** none: visualizer only, the playing track as a lower third. */
   deckView: DeckView;
   fontFace: FontFace;
@@ -221,6 +222,7 @@ export const DEFAULT_LOOK: ClipLook = {
   showGrid: false,
   showCues: true,
   deckLayout: 'stack',
+  stackAlignment: 'center',
   deckView: 'wave',
   fontFace: 'mono',
   controlPalette: 'classic',

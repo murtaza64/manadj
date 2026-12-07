@@ -2839,6 +2839,14 @@ function drawDecks(
     const hNat = Math.min(solo ? Infinity : LANE_MAX_H, (box.h - gap * (M - 1)) / M);
     const total = hNat * sumV + gap * Math.max(0, sumV - 1);
     let y = box.y + (box.h - total) / 2;
+    if (!solo && layout === 'stack') {
+      if (look.stackAlignment === 'top') y = box.y;
+      if (look.stackAlignment === 'bottom') {
+        // The gap after each deck fades with that deck. The last deck has no trailing gap.
+        const lastVis = shown.at(-1)?.vis ?? 0;
+        y = box.y + box.h - hNat * sumV - gap * (sumV - lastVis);
+      }
+    }
     let top = Infinity;
     let bottom = -Infinity;
     const lx = bare ? 0 : 44;
@@ -3173,8 +3181,7 @@ export function drawRoutineFrame(
   if (look.showHeader) drawHeader(ctx, scene, t, L, look, hud);
   else if (look.phraseCountdown) drawFloatingCountdown(ctx, scene, t, look, hud, build);
 
-  // Deck stack: presence-weighted, centered; cards unfold in/out with
-  // their presence and the stack slides to make room.
+  // Cards unfold in and out with deck presence.
   {
     const c = look.titleCards && look.deckView !== 'none' && !soloDeck && !hideWaves ? activeTitleCard(scene, t) : null;
     cardSlot = c ? c.slot : -1;

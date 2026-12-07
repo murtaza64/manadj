@@ -809,10 +809,10 @@ export default function ClipEditorView() {
                         )}
                       </div>
 
-                      <details className="ce-group ce-details" open={!!cue.transition}>
-                        <summary><h4>Arrives with <span className="ce-muted">{transitionBadge(cue.transition) || 'crossfade'}</span></h4></summary>
+                      <div className="ce-group">
+                        <h4>Arrives with <span className="ce-muted">{transitionBadge(cue.transition) || 'crossfade'}</span></h4>
                         {renderTransition(cue, sceneIdx)}
-                      </details>
+                      </div>
 
                       <div className="ce-group">
                         <h4>Look <span className="ce-muted">{changed === 0 ? 'same as before this scene' : `${changed} change${changed > 1 ? 's' : ''} from here on (magenta)`}</span></h4>
