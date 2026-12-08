@@ -29,7 +29,7 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$RC_SOURCE"
           uv run --no-project --python 3.13 python - <<'PY'
-          import json, os, shutil, subprocess, sys
+          import json, os, shutil, subprocess, sys, tomllib
           from pathlib import Path
           sys.path.insert(0, "scripts/release")
           from build_dmg import (BACKEND_DIRS, BACKEND_FILES, BUILD, ROOT, SHELL_FILES, build_frontend,
@@ -78,8 +78,19 @@ jobs:
           for marker in runtime.glob("lib/python*/EXTERNALLY-MANAGED"):
               marker.unlink()
           reqs = export_requirements()
-          run("uv", "pip", "install", "--python", str(python), "--extra-index-url",
-              "https://download.pytorch.org/whl/cpu", "-r", str(reqs))
+          cpu_packages = {"torch", "torchaudio"}
+          lock = tomllib.loads((ROOT / "uv.lock").read_text())
+          wheels = []
+          for pkg in lock["package"]:
+              if pkg["name"] not in cpu_packages or not pkg["version"].endswith("+cpu"):
+                  continue
+              match = next((w for w in pkg["wheels"] if w["url"].endswith("-cp313-cp313-manylinux_2_28_x86_64.whl")), None)
+              if match:
+                  wheels.append(match["url"] + "#" + match["hash"].replace(":", "=", 1))
+          assert len(wheels) == len(cpu_packages)
+          lines = [line for line in reqs.read_text().splitlines() if line.split("==", 1)[0] not in cpu_packages]
+          reqs.write_text("\n".join(lines + wheels) + "\n")
+          run("uv", "pip", "install", "--python", str(python), "-r", str(reqs))
           run(str(python), "-B", "-c", "import alembic, fastapi, sqlalchemy, uvicorn, torch, demucs, madmom")
           (app / "README.txt").write_text(
               "Experimental Ubuntu 24.04 x86-64 build. Install ffmpeg and ffprobe on PATH.\n"
