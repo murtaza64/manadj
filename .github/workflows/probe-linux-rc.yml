@@ -1,0 +1,116 @@
+name: Linux RC package probe
+on:
+  push:
+    branches: ["linux-rc/v0.1.0-rc.9"]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      RC_VERSION: 0.1.0-rc.9
+      RC_SOURCE: 176a0131377bd8c7cb103f6c796bd39bf04c2da0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 176a0131377bd8c7cb103f6c796bd39bf04c2da0
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Linux system dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+          ffmpeg -version
+          ffprobe -version
+      - name: Assemble and smoke-test the Linux x64 bundle
+        run: |
+          test "$(git rev-parse HEAD)" = "$RC_SOURCE"
+          uv run --no-project --python 3.13 python - <<'PY'
+          import json, os, shutil, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, "scripts/release")
+          from build_dmg import (BACKEND_DIRS, BACKEND_FILES, BUILD, ROOT, SHELL_FILES, build_frontend,
+                                 copy_cloud_runtime, copy_license_inventory, copytree_pyclean, export_requirements)
+          def run(*args, **kwargs):
+              subprocess.run(args, check=True, **kwargs)
+          version = os.environ["RC_VERSION"]
+          app = BUILD / f"manaDJ-{version}-linux-x64"
+          BUILD.mkdir(parents=True, exist_ok=True)
+          version_e = json.loads((ROOT / "desktop/package-lock.json").read_text())["packages"]["node_modules/electron"]["version"]
+          archive = f"electron-v{version_e}-linux-x64.zip"
+          url = f"https://github.com/electron/electron/releases/download/v{version_e}"
+          run("curl", "-fsSL", "--retry", "3", "-O", f"{url}/{archive}", "-O", f"{url}/SHASUMS256.txt", cwd=BUILD)
+          checksums = (BUILD / "SHASUMS256.txt").read_text().splitlines()
+          match = next(line for line in checksums if line.split()[-1].lstrip("*") == archive)
+          (BUILD / "electron-checksum.txt").write_text(match + "\n")
+          run("sha256sum", "-c", "electron-checksum.txt", cwd=BUILD)
+          run("unzip", "-q", str(BUILD / archive), "-d", str(app))
+          (app / "electron").rename(app / "manaDJ")
+          resources = app / "resources"
+          (resources / "default_app.asar").unlink()
+          shell = resources / "app"
+          shell.mkdir()
+          for name in SHELL_FILES:
+              shutil.copy2(ROOT / "desktop" / name, shell / name)
+          package = json.loads((shell / "package.json").read_text())
+          package["version"] = version
+          (shell / "package.json").write_text(json.dumps(package, indent=2) + "\n")
+          build_frontend(version)
+          backend = resources / "backend"
+          for name in BACKEND_DIRS + ["frontend/dist"]:
+              copytree_pyclean(ROOT / name, backend / name)
+          for name in BACKEND_FILES:
+              target = backend / name
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(ROOT / name, target)
+          copy_cloud_runtime(ROOT, resources)
+          copy_license_inventory(resources)
+          shutil.copy2(ROOT / "logo.png", resources / "logo.png")
+          download = BUILD / "python-linux"
+          run("uv", "python", "install", "3.13", "--install-dir", str(download))
+          cpython = next(p for p in download.glob("cpython-*linux*") if p.is_dir() and not p.is_symlink())
+          runtime = resources / "python"
+          shutil.copytree(cpython, runtime, symlinks=True)
+          python = runtime / "bin/python3"
+          for marker in runtime.glob("lib/python*/EXTERNALLY-MANAGED"):
+              marker.unlink()
+          reqs = export_requirements()
+          run("uv", "pip", "install", "--python", str(python), "--extra-index-url",
+              "https://download.pytorch.org/whl/cpu", "-r", str(reqs))
+          run(str(python), "-B", "-c", "import alembic, fastapi, sqlalchemy, uvicorn, torch, demucs, madmom")
+          (app / "README.txt").write_text(
+              "Experimental Ubuntu 24.04 x86-64 build. Install ffmpeg and ffprobe on PATH.\n"
+              "Extract the archive and launch ./manaDJ from this folder.\n"
+              f"Source: {os.environ['RC_SOURCE']}\n"
+          )
+          PY
+          app="$PWD/build/release/manaDJ-$RC_VERSION-linux-x64"
+          export MANADJ_DATA_DIR="$RUNNER_TEMP/manadj-smoke"
+          export DISABLE_TASK_WORKER=1
+          mkdir -p "$MANADJ_DATA_DIR"
+          xvfb-run -a "$app/manaDJ" --no-sandbox --remote-debugging-port=9222 > "$RUNNER_TEMP/manadj-electron.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 180); do
+            if curl -fsS http://127.0.0.1:9222/json/list > "$RUNNER_TEMP/pages.json" 2>/dev/null; then
+              if python3 -c 'import json,sys,urllib.request; pages=json.load(open(sys.argv[1])); p=next((p for p in pages if p["url"].startswith("http://127.0.0.1:")),None); assert p; assert urllib.request.urlopen(p["url"].split("/",3)[0]+"//"+p["url"].split("/",3)[2]+"/api/tracks/",timeout=3).status==200' "$RUNNER_TEMP/pages.json" 2>/dev/null; then
+                echo "Packaged shell loaded the running backend"
+                mkdir -p build/release/out
+                tar -C build/release -czf "build/release/out/manaDJ-$RC_VERSION-linux-x64.tar.gz" "${app##*/}"
+                exit 0
+              fi
+            fi
+            kill -0 "$pid" 2>/dev/null || break
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/manadj-electron.log"
+          exit 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manaDJ-0.1.0-rc.9-linux-x64
+          path: build/release/out/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0
