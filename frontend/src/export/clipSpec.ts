@@ -48,6 +48,8 @@ export interface VizCue {
   /** Frame-wide accent landing on the cue (drops, phrase boundaries). A
    * cue repeating the running preset is an impact-only pulse. */
   impact?: VizImpact;
+  /** Title-card entrance time relative to this scene, in seconds. */
+  titleCardOffsetSec?: number;
   /** This cue's preset param overrides (keyframe values; defaults fill the rest). */
   params?: Record<string, number>;
   /** Look fields this keyframe changes. */

@@ -32,7 +32,7 @@ import type { FilterSettings } from '../playback/filterSettings';
 import { filterGroupGains } from '../waveform/filterModulation';
 import type { RenderMeters } from './routineAudioRender';
 import { meterLevel, stepMeter } from './meterMath';
-import type { ClipLook, ProgrammeOverlay, TransitionVfx, WavePalette } from './clipSpec';
+import type { ClipLook, ProgrammeOverlay, TransitionVfx, VizCue, WavePalette } from './clipSpec';
 import type { ClipMetric, VizImpact } from './clipMetric';
 import { DEFAULT_LOOK } from './clipSpec';
 import { buildUpAt } from './clipMetric';
@@ -106,6 +106,7 @@ export interface FrameExtras {
   impact?: { kind: VizImpact; age: number } | null;
   /** A held programme transition running now (blackout / solo / blast / vfx). */
   overlay?: ProgrammeOverlay | null;
+  cues?: readonly VizCue[];
 }
 
 const FLASH_SEC = 0.6;
@@ -1823,10 +1824,35 @@ function activeTitleCard(scene: RoutineScene, t: number): { slot: number; age: n
   return null;
 }
 
-function drawTitleCard(ctx: CanvasRenderingContext2D, scene: RoutineScene, card: { slot: number; age: number }, bottom: number, look: ClipLook, t: number): void {
+type TitleCard = { slot: number; age: number; timed?: boolean };
+
+function frameTitleCard(scene: RoutineScene, t: number, cues: readonly VizCue[]): TitleCard | null {
+  const automatic = scene.look?.titleCards ? activeTitleCard(scene, t) : null;
+  const metric = scene.metric;
+  if (!metric) return automatic;
+  let timed: TitleCard | null = null;
+  let replaced = false;
+  for (const cue of cues) {
+    const offset = cue.titleCardOffsetSec;
+    if (offset === undefined || !Number.isFinite(offset)) continue;
+    const anchor = scene.range.startSec + cue.atSec;
+    const age = t - anchor - offset;
+    const playing = age >= 0 && age < CARD_SEC;
+    const nearAuto = automatic && Math.abs(t - automatic.age - anchor) < CARD_SEC;
+    if (!playing && !nearAuto) continue;
+    const drop = metric.events.find(e => e.drop && Math.abs(e.t - anchor) < 0.1);
+    const slot = drop?.slot ?? metric.dominantAt(Math.max(scene.range.startSec + 0.2, anchor + 0.1));
+    if (slot < 0) continue;
+    if (nearAuto && automatic.slot === slot) replaced = true;
+    if (playing && (!timed || age < timed.age)) timed = { slot, age, timed: true };
+  }
+  return timed ?? (replaced ? null : automatic);
+}
+
+function drawTitleCard(ctx: CanvasRenderingContext2D, scene: RoutineScene, card: TitleCard, bottom: number, look: ClipLook, t: number): void {
   const outK = card.age > CARD_SEC - 0.5 ? (CARD_SEC - card.age) / 0.5 : 1;
   const x = isLandscape() ? 96 : 56;
-  drawTrackLowerThird(ctx, scene, card.slot, t, x, bottom, look, { age: card.age, alpha: Math.max(0, outK), big: false, maxW: isLandscape() ? 1000 : SCENE_W - 120 });
+  drawTrackLowerThird(ctx, scene, card.slot, t, x, bottom, look, { age: card.age, reveal: card.timed, alpha: Math.max(0, outK), big: false, maxW: isLandscape() ? 1000 : SCENE_W - 120 });
 }
 
 // ── Lower thirds ─────────────────────────────────────────────────────────
@@ -1865,14 +1891,14 @@ function metallic(ctx: CanvasRenderingContext2D, y0: number, y1: number): Canvas
  * size. */
 function drawTrackLowerThird(
   ctx: CanvasRenderingContext2D, scene: RoutineScene, slotIndex: number, t: number,
-  x: number, bottom: number, look: ClipLook, opts: { age: number; alpha: number; big: boolean; maxW: number },
+  x: number, bottom: number, look: ClipLook, opts: { age: number; alpha: number; big: boolean; maxW: number; reveal?: boolean },
 ): void {
   const slot = scene.routine.slots[slotIndex];
   const track = slot ? scene.tracks.get(slot.trackId) : null;
   if (!slot || !track) return;
   const deck = slot.deck ?? 'A';
   const color = DECK_COLORS[deck];
-  const revealed = titleRevealed(scene, slotIndex, t);
+  const revealed = opts.reveal || titleRevealed(scene, slotIndex, t);
   const title = revealed ? track.title : ID_LABEL;
   const artist = revealed ? track.artist : ID_LABEL;
   const meta = trackMeta(track);
@@ -2693,11 +2719,15 @@ function playheadBar(ctx: CanvasRenderingContext2D, x: number, top: number, bott
 /** Visualizer only: the dominant deck's track as a lower third. */
 function drawLowerThird(
   ctx: CanvasRenderingContext2D, scene: RoutineScene, shown: DeckItem[], t: number, box: { y: number; h: number }, look: ClipLook, hud: number,
+  card: TitleCard | null,
 ): void {
+  if (card?.timed) {
+    drawTitleCard(ctx, scene, card, box.y + box.h - 24, look, t);
+    return;
+  }
   if (!look.showTitles || shown.length === 0) return;
   const dom = scene.metric?.dominantAt(t) ?? -1;
   const it = shown.find((x) => x.lf.slotIndex === dom) ?? [...shown].sort((a, b) => b.vis - a.vis)[0];
-  const card = look.titleCards ? activeTitleCard(scene, t) : null;
   drawTrackLowerThird(ctx, scene, it.lf.slotIndex, t, isLandscape() ? 96 : 64, box.y + box.h - 24, look,
     { age: card && card.slot === it.lf.slotIndex ? card.age : 10, alpha: it.vis, big: true, maxW: SCENE_W * 0.62 });
   void hud;
@@ -2817,7 +2847,7 @@ function drawMirrorDecks(
 function drawDecks(
   ctx: CanvasRenderingContext2D, scene: RoutineScene, items: DeckItem[], t: number, all: SlotMeter[],
   box: { y: number; h: number; gap: number }, look: ClipLook, bg: HTMLCanvasElement | null, hud: number,
-  solo: boolean, nDecks: number,
+  solo: boolean, nDecks: number, card: TitleCard | null,
 ): void {
   const bare = look.laneFrame === 'bare';
   const wide = isLandscape();
@@ -2825,7 +2855,7 @@ function drawDecks(
   const shown = items.filter((it) => it.vis > 0.002);
   const waveView = look.deckView === 'wave';
   const infoH = look.showKnobs ? LANE_INFO_H : 64;
-  if (look.deckView === 'none' && !solo) return drawLowerThird(ctx, scene, shown, t, box, look, hud);
+  if (look.deckView === 'none' && !solo) return drawLowerThird(ctx, scene, shown, t, box, look, hud, card);
   if (layout === 'vertical') return drawVerticalDecks(ctx, scene, shown, t, box, look, hud);
   if (layout === 'mirror') return drawMirrorDecks(ctx, scene, shown, t, box, look, bg, hud);
   if (layout === 'stack' || layout === 'side') {
@@ -3181,12 +3211,11 @@ export function drawRoutineFrame(
   if (look.showHeader) drawHeader(ctx, scene, t, L, look, hud);
   else if (look.phraseCountdown) drawFloatingCountdown(ctx, scene, t, look, hud, build);
 
-  // Cards unfold in and out with deck presence.
-  {
-    const c = look.titleCards && look.deckView !== 'none' && !soloDeck && !hideWaves ? activeTitleCard(scene, t) : null;
-    cardSlot = c ? c.slot : -1;
-    cardK = c ? Math.min(1, c.age / 0.3, (CARD_SEC - c.age) / 0.4) : 0;
-  }
+  const quiet = !!soloDeck || hideWaves;
+  const titleCard = quiet ? null : frameTitleCard(scene, t, extras.cues ?? []);
+  const card = look.deckView !== 'none' || (look.composite === 'stage' && titleCard?.timed) ? titleCard : null;
+  cardSlot = card ? card.slot : -1;
+  cardK = card ? Math.min(1, card.age / 0.3, (CARD_SEC - card.age) / 0.4) : 0;
   const items = decks.map((deck) => {
     const lf = laneFrameAt(scene, deck, t);
     const m = lf.slotIndex >= 0 ? meters.slot[lf.slotIndex] ?? null : null;
@@ -3206,15 +3235,13 @@ export function drawRoutineFrame(
   } else if (look.composite === 'stage') {
     drawStage(ctx, scene, items, t, L.lanes.y, L.lanes.y + L.lanes.h, look, bg);
   } else {
-    drawDecks(ctx, scene, items, t, meters.slot, L.lanes, look, bg, hud, !!soloDeck, decks.length);
+    drawDecks(ctx, scene, items, t, meters.slot, L.lanes, look, bg, hud, !!soloDeck, decks.length, titleCard);
   }
   ctx.restore();
 
   // Solo is full-frame (the lane owns the ticker / FX strip / card space);
   // a full blackout keeps only the countdown and footer.
-  const quiet = !!soloDeck || hideWaves;
   if (look.showFxPanel && !quiet) drawFxPanel(ctx, scene, t, L, look);
-  const card = look.titleCards && !quiet && look.deckView !== 'none' ? activeTitleCard(scene, t) : null;
   if (!quiet) drawHudModule(ctx, scene, t, look, meters.slot, hud);
   if (look.showTicker && !quiet) drawTicker(ctx, scene, t, L, look, card ? 1 : 4);
   if (card) drawTitleCard(ctx, scene, card, isLandscape() ? L.footer.y - 18 : look.showTicker ? L.ticker.y + 100 : L.fx.y - 16, look, t);

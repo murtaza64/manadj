@@ -10,9 +10,9 @@
  * edited here; preview audio plays on its own AudioContext.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  api, type CameoRowWire, type RoutineCandidateWire, type RoutineRowWire, type RoutineTakeRowWire, type SessionRowWire,
+  api, API_BASE, type CameoRowWire, type RoutineCandidateWire, type RoutineRowWire, type RoutineTakeRowWire, type SessionRowWire,
   type TakeRowWire,
 } from '../api/client';
 import type { Track } from '../types';
@@ -66,6 +66,36 @@ function fmt(sec: number, tenths = false): string {
   return tenths ? `${m}:${r.toFixed(1).padStart(4, '0')}` : `${m}:${String(Math.floor(r)).padStart(2, '0')}`;
 }
 
+const STORYBOARD_PREFIX = 'manadj-storyboard:';
+const STORYBOARD_QUERY = ['clip-storyboards'];
+type SavedStoryboard = { id: string; name: string; savedAt: string; spec: ClipSpec };
+
+async function listStoryboards(): Promise<SavedStoryboard[]> {
+  const res = await fetch(`${API_BASE}/settings?prefix=${encodeURIComponent(STORYBOARD_PREFIX)}`);
+  if (!res.ok) throw new Error('Could not load saved storyboards.');
+  const { settings }: { settings: Record<string, string> } = await res.json();
+  return Object.entries(settings).flatMap(([id, value]) => {
+    try {
+      const entry = JSON.parse(value);
+      if (typeof entry.name !== 'string' || typeof entry.savedAt !== 'string') return [];
+      return [{ id, name: entry.name, savedAt: entry.savedAt, spec: parseClipSpecFile(entry.clip) }];
+    } catch {
+      return [];
+    }
+  }).sort((a, b) => b.savedAt.localeCompare(a.savedAt));
+}
+
+async function storeStoryboard({ name, spec }: Pick<SavedStoryboard, 'name' | 'spec'>): Promise<void> {
+  const id = STORYBOARD_PREFIX + crypto.randomUUID();
+  const value = JSON.stringify({ name, savedAt: new Date().toISOString(), clip: clipSpecFile(spec) });
+  const res = await fetch(`${API_BASE}/settings/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ value }),
+  });
+  if (!res.ok) throw new Error('Could not save storyboard.');
+}
+
 const IMPACTS: VizImpact[] = ['none', 'flash', 'zoom', 'shockwave', 'strobe'];
 const TRANSITIONS: { id: CueTransitionKind; label: string; title: string }[] = [
   { id: 'crossfade', label: 'CROSSFADE', title: 'Fade the presets (and blend numeric look changes) over the fade length' },
@@ -92,6 +122,18 @@ export default function ClipEditorView() {
   const [spanOpen, setSpanOpen] = useState(false);
   /** Sources drawer: open until a source is picked. */
   const [pickerOpen, setPickerOpen] = useState(() => !source);
+  const [storyboardsOpen, setStoryboardsOpen] = useState(false);
+  const [storyboardName, setStoryboardName] = useState('');
+  const queryClient = useQueryClient();
+  const storyboards = useQuery({ queryKey: STORYBOARD_QUERY, queryFn: listStoryboards, enabled: storyboardsOpen });
+  const saveStoryboard = useMutation({
+    mutationFn: storeStoryboard,
+    onSuccess: () => {
+      setStoryboardName('');
+      toast('Storyboard saved.');
+      return queryClient.invalidateQueries({ queryKey: STORYBOARD_QUERY });
+    },
+  });
   const [sessionSpan, setSessionSpan] = useState({ uuid: '', startS: 0, endS: 120 });
 
   const [loaded, setLoaded] = useState<LoadedClip | null>(null);
@@ -124,6 +166,20 @@ export default function ClipEditorView() {
 
   // ── Source inventory: the Mix editor's picker, same queries ──
   const toast = useToast();
+  const openStoryboard = (next: ClipSpec) => {
+    saveClipSpec(next);
+    setSelectedCue(null);
+    setTab('storyboard');
+    stopAudio();
+    if (source && sourceKey(source) === sourceKey(next.source)) {
+      setSpec(next);
+      if (loaded) setPreviewT(clipRange(next, loaded.routine).startSec);
+    } else {
+      setSource(next.source);
+    }
+    setStoryboardsOpen(false);
+    toast('Storyboard loaded.');
+  };
   useEffect(() => { api.sessions.list().then(setSessions).catch(() => {}); }, []);
   const { data: routineRows = [] } = useQuery<RoutineRowWire[]>({ queryKey: ['routines'], queryFn: api.routines.list });
   const { data: routineTakeRows = [] } = useQuery<RoutineTakeRowWire[]>({ queryKey: ['routine-takes'], queryFn: api.routineTakes.list });
@@ -260,7 +316,7 @@ export default function ClipEditorView() {
     const pf = programmeFrame(spec, t - r.startSec, r.endSec - r.startSec);
     loaded.scene.look = pf.look;
     drawRoutineFrame(ctx, loaded.scene, t, canvas.width, canvas.height, {
-      background, fade: pf.fade, impact: pf.impact, overlay: pf.overlay,
+      background, fade: pf.fade, impact: pf.impact, overlay: pf.overlay, cues: spec.viz.cues,
     });
     void presetEpoch;
   }, [loaded, spec, rendered, sortedCues, presetEpoch]);
@@ -502,7 +558,7 @@ export default function ClipEditorView() {
           const pf = programmeFrame(spec, job.at, r.endSec - r.startSec);
           loaded.scene.look = pf.look;
           loaded.scene.range = r;
-          drawRoutineFrame(ctx, loaded.scene, t, canvas.width, canvas.height, { background, fade: 1, impact: null, overlay: pf.overlay });
+          drawRoutineFrame(ctx, loaded.scene, t, canvas.width, canvas.height, { background, fade: 1, impact: null, overlay: pf.overlay, cues: spec.viz.cues });
           out.set(job.key, canvas.toDataURL('image/jpeg', 0.7));
           changed = true;
           await new Promise((res) => setTimeout(res, 0));
@@ -611,34 +667,69 @@ export default function ClipEditorView() {
         <span className="ce-grow" />
         {loaded && <span className="ce-title" title={loaded.scene.title}>{look.title || loaded.scene.title}</span>}
         {busy && !exporting && <span className="ce-muted">{progress?.stage === 'audio' ? 'rendering mix' : progress?.stage} {pct}%</span>}
-        {spec && <button className="btn btn-mini" title="Download this clip (programme, look, range) as a .clip.json — carries it to another app instance" onClick={() => {
-          const url = URL.createObjectURL(new Blob([clipSpecFile(spec)], { type: 'application/json' }));
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `${(spec.look.title || loaded?.scene.title || 'clip').replace(/[^\w.-]+/g, '-')}.clip.json`;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(url), 1000);
-        }}>SAVE CLIP</button>}
-        <label className="btn btn-mini" title="Open a .clip.json (its source opens with it)">
-          LOAD CLIP
-          <input type="file" accept=".json,application/json" hidden onChange={(e) => {
-            const file = e.target.files?.[0];
-            e.target.value = '';
-            if (!file) return;
-            void file.text().then((text) => {
-              const next = parseClipSpecFile(text);
-              saveClipSpec(next);
-              if (source && sourceKey(source) === sourceKey(next.source)) setSpec(next);
-              else setSource(next.source);
-              toast('Clip loaded.');
-            }).catch((err: unknown) => toast(`Not a clip file: ${err instanceof Error ? err.message : String(err)}`));
-          }} />
-        </label>
+        <button className={`btn btn-mini${storyboardsOpen ? ' btn-selected' : ''}`} aria-expanded={storyboardsOpen}
+          onClick={() => {
+            if (!storyboardsOpen) setStoryboardName(spec?.look.title || loaded?.scene.title || '');
+            setStoryboardsOpen(!storyboardsOpen);
+          }}>STORYBOARDS</button>
         <button className="btn btn-primary" disabled={!renderDone || busy} onClick={() => void run().catch(() => {})} data-testid="export-button">
           {exporting ? `EXPORTING ${pct}%` : 'EXPORT MP4'}
         </button>
       </header>
-      {(loadError || error) && <div className="ce-error" data-testid="load-error">{loadError ?? error}</div>}
+      <div>
+        {storyboardsOpen && (
+          <section className="ce-group ce-storyboard-library" aria-label="Saved storyboards">
+            <h4>Saved storyboards</h4>
+            {spec && <form className="ce-seg ce-wrap" onSubmit={(e) => {
+              e.preventDefault();
+              const name = storyboardName.trim();
+              if (name && !saveStoryboard.isPending) saveStoryboard.mutate({ name, spec });
+            }}>
+              <input type="text" aria-label="Storyboard name" value={storyboardName} maxLength={120}
+                onChange={(e) => setStoryboardName(e.target.value)} placeholder="Storyboard name" />
+              <button className="btn btn-mini" disabled={!storyboardName.trim() || saveStoryboard.isPending}>
+                {saveStoryboard.isPending ? 'SAVING…' : 'SAVE AS NEW'}
+              </button>
+            </form>}
+            {saveStoryboard.isError && <div className="ce-error" role="alert">Could not save storyboard. Try again.</div>}
+            {storyboards.isPending && <p className="ce-muted">Loading saved storyboards…</p>}
+            {storyboards.isError && <button className="btn btn-mini" onClick={() => void storyboards.refetch()}>RETRY LOADING</button>}
+            {storyboards.data?.length === 0 && <p className="ce-muted">No saved storyboards yet.</p>}
+            <div className="ce-saved-storyboards">
+              {storyboards.data?.map((entry) => (
+                <div className="ce-seg" key={entry.id}>
+                  <button className="btn btn-mini" onClick={() => openStoryboard(entry.spec)}>{entry.name}</button>
+                  <time className="ce-muted" dateTime={entry.savedAt}>{new Date(entry.savedAt).toLocaleString()}</time>
+                </div>
+              ))}
+            </div>
+            <div className="ce-seg ce-wrap">
+              {spec && <button className="btn btn-mini" title="Download this clip as a portable .clip.json" onClick={() => {
+                const url = URL.createObjectURL(new Blob([clipSpecFile(spec)], { type: 'application/json' }));
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `${(spec.look.title || loaded?.scene.title || 'clip').replace(/[^\w.-]+/g, '-')}.clip.json`;
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}>EXPORT JSON</button>}
+              <label className="btn btn-mini" title="Open a .clip.json (its source opens with it)">
+                IMPORT JSON
+                <input type="file" accept=".json,application/json" hidden onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (!file) return;
+                  void file.text().then((text) => {
+                    const next = parseClipSpecFile(text);
+                    openStoryboard(next);
+                  }).catch((err: unknown) => toast(`Not a clip file: ${err instanceof Error ? err.message : String(err)}`));
+                }} />
+              </label>
+            </div>
+          </section>
+        )}
+        {(loadError || error) && <div className="ce-error" data-testid="load-error">{loadError ?? error}</div>}
+
+      </div>
 
       {/* ── Preview + inspector ── */}
       <div className={`ce-body${pickerOpen ? '' : ' ce-body-nopicker'}`}>
@@ -812,6 +903,27 @@ export default function ClipEditorView() {
                       <div className="ce-group">
                         <h4>Arrives with <span className="ce-muted">{transitionBadge(cue.transition) || 'crossfade'}</span></h4>
                         {renderTransition(cue, sceneIdx)}
+                      </div>
+
+                      <div className="ce-group">
+                        <h4>Title card</h4>
+                        <label className="ce-check">
+                          <input type="checkbox" checked={cue.titleCardOffsetSec !== undefined}
+                            onChange={(e) => patchCue(sceneIdx, { titleCardOffsetSec: e.target.checked ? -0.28 : undefined })} />
+                          Cue title card with this scene
+                        </label>
+                        {cue.titleCardOffsetSec !== undefined && range && <div className="ce-fields">
+                          <label>Entrance offset (s)
+                            <input type="number" min={-5} max={5} step={0.01} value={cue.titleCardOffsetSec}
+                              onChange={(e) => {
+                                if (e.target.value !== '') patchCue(sceneIdx, { titleCardOffsetSec: Math.max(-5, Math.min(5, Number(e.target.value))) });
+                              }} />
+                          </label>
+                          <button className="btn btn-mini" onClick={() => {
+                            stopAudio();
+                            setPreviewT(Math.max(range.startSec, Math.min(range.endSec, range.startSec + cue.atSec + (cue.titleCardOffsetSec ?? 0) + 0.28)));
+                          }}>PREVIEW LANDING</button>
+                        </div>}
                       </div>
 
                       <div className="ce-group">

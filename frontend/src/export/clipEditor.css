@@ -311,3 +311,13 @@
 .lk-seg.lk-seg-grid button { border-top: 1px solid var(--ce-line); }
 .lk-seg.lk-seg-grid button:nth-child(-n+3) { border-top: 0; }
 .lk-seg.lk-seg-grid button:nth-child(3n+1) { border-left: 0; }
+
+.ce-storyboard-library { padding-inline: var(--space-12); }
+.ce-storyboard-library p { margin: 0; }
+.ce-saved-storyboards {
+  max-height: 24vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}

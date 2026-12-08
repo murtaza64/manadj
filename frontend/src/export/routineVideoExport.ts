@@ -605,7 +605,7 @@ export async function exportClip(specIn: ClipSpec, opts: RoutineVideoExportOptio
     const background = programme.at(spec, t, 1 / fps);
     const pf = programmeFrame(spec, i / fps, seconds);
     scene.look = pf.look;
-    drawRoutineFrame(ctx, scene, t, width, height, { background, fade: pf.fade, impact: pf.impact, overlay: pf.overlay });
+    drawRoutineFrame(ctx, scene, t, width, height, { background, fade: pf.fade, impact: pf.impact, overlay: pf.overlay, cues: spec.viz.cues });
     if (previewCtx && preview && i % 3 === 0) {
       previewCtx.drawImage(canvas, 0, 0, preview.width, preview.height);
     }

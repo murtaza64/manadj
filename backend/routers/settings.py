@@ -29,8 +29,11 @@ class SettingsSeed(BaseModel):
 
 
 @router.get("")
-def list_settings(db: Session = Depends(get_db)) -> dict:
-    rows = db.query(AppSetting).all()
+def list_settings(prefix: str = "", db: Session = Depends(get_db)) -> dict:
+    query = db.query(AppSetting)
+    if prefix:
+        query = query.filter(AppSetting.key.startswith(prefix, autoescape=True))
+    rows = query.all()
     return {"settings": {row.key: row.value for row in rows}}
 
 
