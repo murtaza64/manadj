@@ -9,7 +9,7 @@
 <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
-<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>earth.murtaza.manadj.ios.feedback</string><key>CFBundleURLSchemes</key><array><string>earth.murtaza.manadj.ios</string></array></dict></array>
 <key>LSRequiresIPhoneOS</key><true/>
 <key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><false/></dict>
@@ -21,6 +21,7 @@
 <key>UIAppFonts</key><array><string>UbuntuMono-Regular.ttf</string><string>UbuntuMono-Bold.ttf</string></array>
 <key>NSMicrophoneUsageDescription</key><string>Record your narration only after you tap Rec in feedback. You can review or discard it before sharing.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your recorded feedback on this device into editable text. No speech-service upload is used.</string>
+<key>NSBonjourServices</key><array><string>_manadj._tcp</string></array>
 <key>NSLocalNetworkUsageDescription</key><string>Connect to your manaDJ desktop to pair and download your library and audio for offline DJing.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 <key>ITSAppUsesNonExemptEncryption</key><false/>

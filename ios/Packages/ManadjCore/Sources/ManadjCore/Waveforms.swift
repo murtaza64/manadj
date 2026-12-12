@@ -128,3 +128,13 @@ public struct LibraryStore: Sendable {
         try data.write(to: url, options: .atomic)
     }
 }
+
+public extension PreviewWaveform {
+    /// Eight measured spectral bands per window, generated from the local audio file.
+    static func localDetail(bands: [UInt8], sampleRate: Int, hop: Int, duration: Double) throws -> Self {
+        guard !bands.isEmpty, bands.count.isMultiple(of: 8), sampleRate > 0, hop > 0,
+              duration.isFinite, duration > 0 else { throw SyncError("Invalid local waveform") }
+        return Self(durationSecs: duration, gamma: 0.5, nBands: 8, sampleRate: sampleRate,
+                    peakHop: hop, bandHop: hop, stftWindow: hop, peaks: [], bands: bands)
+    }
+}

@@ -10,6 +10,15 @@ import CEngine
 @testable import Manadj
 
 final class NativeAudioTests: XCTestCase {
+    @MainActor func testLANPairingCode() {
+        XCTAssertEqual(LANPairing.normalized(" abcde-23fgh "), "ABCDE-23FGH")
+        XCTAssertEqual(LANPairing.normalized("ABCDE23FGH"), "ABCDE-23FGH")
+        XCTAssertNil(LANPairing.normalized("ABCD"))
+        XCTAssertNil(LANPairing.normalized("ABCDE-12345"))
+        XCTAssertNil(LANPairing.normalized("ABCDE-23FGH!"))
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "NSBonjourServices") as? [String], ["_manadj._tcp"])
+    }
+
     @MainActor func testBrowserSpectralRasterUsesMinimapStyleAndRetinaColumns() throws {
         let wave = try syntheticMultibandWave()
         let plain = BrowserPreviewRaster.shared.image(key: "test-default", wave: wave, json: nil, scale: 3)
@@ -339,8 +348,15 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertTrue(model.load(track, deck: 0), model.error ?? "No load error")
         for _ in 0..<200 { if !model.decks[0].loading { break }; try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(model.decks[0].duration, 24, accuracy: 0.1)
-        XCTAssertNil(model.decks[0].waveform, "A cached preview is not a full performance waveform")
-        XCTAssertEqual(model.decks[0].waveformNotice, "Full waveform not generated on desktop")
+        for _ in 0..<500 {
+            if model.decks[0].waveform != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let detail = try XCTUnwrap(model.decks[0].waveform)
+        XCTAssertGreaterThan(detail.bandFrames, 256)
+        XCTAssertEqual(detail.durationSecs, 24, accuracy: 0.1)
+        XCTAssertTrue(detail.bands.contains { $0 > 0 })
+        XCTAssertNil(model.decks[0].waveformNotice)
     }
 
     @MainActor func testSyncWakeScopeRestoresAfterSuccessFailureAndCancellation() async throws {

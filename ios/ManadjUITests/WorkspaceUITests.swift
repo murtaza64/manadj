@@ -203,40 +203,27 @@ final class WorkspaceUITests: XCTestCase {
         XCTAssertEqual(app.buttons["A PITCH panel"].frame.minY, beforePitch.minY, accuracy: 2, "Panel changes must not move pitch")
         XCTAssertTrue(app.buttons["A play pause"].isHittable)
         XCTAssertTrue(app.buttons["A PITCH panel"].isHittable)
-        let address = app.textFields["Desktop address"]
-        XCTAssertTrue(address.exists)
-        let panel = app.descendants(matching: .any)["center-sync-panel"].firstMatch
-        for _ in 0..<5 where !address.isHittable { panel.swipeUp(velocity: .slow) }
-        XCTAssertTrue(address.isHittable, "Actual pairing address must be reachable inside Sync")
-        let pair = app.buttons["PAIR IPHONE"]
-        // A full swipe overshoots an 80pt viewport and can put Pair above it.
-        // Move in bounded increments in either direction, keeping the whole
-        // target inside the panel rather than accepting a partial hit region.
-        for _ in 0..<16 {
-            let bounds = panel.frame, target = pair.frame
-            if pair.isHittable && target.minY >= bounds.minY - 1 && target.maxY <= bounds.maxY + 1 { break }
-            let error = target.midY - bounds.midY
-            let distance = min(28.0, max(10.0, abs(error)))
-            let movingUp = error > 0
-            let startY = movingUp ? 0.8 : 0.2
-            let endY = startY + (movingUp ? -distance : distance) / bounds.height
-            let from = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: startY))
-            let to = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: endY))
-            from.press(forDuration: 0.15, thenDragTo: to)
+        func checkPanel(_ id: String, _ controls: [XCUIElement]) {
+            let panel = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(panel.waitForExistence(timeout: 4))
+            XCTAssertLessThanOrEqual(panel.frame.height, 81)
+            XCTAssertFalse(panel.scrollViews.firstMatch.exists)
+            for control in controls {
+                XCTAssertTrue(control.exists)
+                XCTAssertTrue(panel.frame.insetBy(dx: -1, dy: -1).contains(control.frame), "\(id) / \(control.frame) outside \(panel.frame)")
+            }
+            XCTAssertEqual(app.buttons["A play pause"].frame.minY, beforeTransport.minY, accuracy: 2)
+            let capture = XCTAttachment(screenshot: app.screenshot())
+            capture.name = id; capture.lifetime = .keepAlways; add(capture)
         }
-        XCTAssertTrue(pair.isHittable, "Pair action must remain reachable inside bounded Sync scroll")
-        XCTAssertGreaterThanOrEqual(pair.frame.height, 44)
-        XCTAssertGreaterThanOrEqual(pair.frame.minY, panel.frame.minY - 1, "Whole Pair target must not scroll above panel")
-        XCTAssertLessThanOrEqual(pair.frame.maxY, panel.frame.maxY + 1, "Whole Pair target must fit, not merely its center")
-        XCTAssertEqual(app.buttons["A play pause"].frame.minY, beforeTransport.minY, accuracy: 2)
-        print("PORTRAIT_GEOMETRY app=\(app.frame) window=\(app.windows.firstMatch.frame) panel=\(panel.frame) pair=\(pair.frame) pitch=\(app.buttons["A PITCH panel"].frame)")
-        // A second frame after a no-input runloop interval distinguishes a
-        // transient capture from persistent missing drawing on older runtimes.
-        Thread.sleep(forTimeInterval: 0.5)
-        shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot()); shot.name = "Whole device portrait Sync"; shot.lifetime = .keepAlways; add(shot)
-        shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Actual Sync tab reuses desktop pairing and library sync"; shot.lifetime = .keepAlways; add(shot)
+        checkPanel("center-sync-panel", [app.secureTextFields["LAN pairing code"], app.buttons["lan-pair"]])
+        XCTAssertFalse(app.textFields["Desktop address"].exists)
+        app.buttons["center-tab-audio"].tap()
+        checkPanel("center-output-panel", [app.switches["Split mono"]])
+        app.buttons["feedback-open"].tap()
+        checkPanel("feedback-live-toolbar", [app.buttons["feedback-rec"], app.buttons["feedback-review-open"], app.buttons["POINT"], app.buttons["DRAW"]])
         app.buttons["center-tab-fx"].tap()
-        XCTAssertFalse(panel.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["center-sync-panel"].firstMatch.exists)
     }
     @MainActor func testPlayingWaveTouchLockPreservesTransportAndPausedSeek() {
         defer { captureFailure() }
@@ -306,7 +293,7 @@ final class WorkspaceUITests: XCTestCase {
         let pitch = XCTAttachment(screenshot: app.screenshot()); pitch.name = "iOS one-deck pitch overlay WIP"; pitch.lifetime = .keepAlways; add(pitch)
         app.buttons["Close pitch panel"].firstMatch.tap()
         app.buttons["Settings"].tap()
-        XCTAssertTrue(app.textFields["Desktop address"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.secureTextFields["LAN pairing code"].waitForExistence(timeout: 5))
         app.buttons["CLOSE"].tap()
         app.buttons["browser-open"].tap()
         XCTAssertTrue(app.textFields["Search title, artist, file"].waitForExistence(timeout: 5))

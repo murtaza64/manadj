@@ -2,39 +2,25 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
-    var syncOnly = false
     @State private var forgetConfirmation = false
     @State private var bulkConfirmation = false
     @State private var usb = false
     @State private var liveConfirmation = false
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: syncOnly ? 4 : 12) {
-                if !syncOnly { SectionLabel(title: "DESKTOP · PHONE SYNC") }
-                if !syncOnly {
-                Text("On the desktop: Settings → Phone sync. Enable the LAN listener, then enter one of the shown LAN addresses here. Both devices must be on the same trusted network.").font(Ink.font(14)).foregroundStyle(Ink.muted)
-                }
-                TextField("http://192.168.1.20:48127", text: $model.origin)
-                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .font(Ink.font(syncOnly ? 12 : 14)).padding(.horizontal, 8).frame(height: syncOnly ? 38 : 48).background(Ink.crust).overlay(Rectangle().stroke(Ink.edge)).disabled(model.busy)
-                    .accessibilityLabel("Desktop address")
-
-                if let paired = model.pairedOrigin {
-                    Text("PAIRED TO \(paired)").font(Ink.font(12)).foregroundStyle(Ink.play).textSelection(.enabled)
-                }
-                if let code = model.pairingCode {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("MATCH THIS CODE ON THE DESKTOP").font(Ink.font(12))
-                        Text(code).font(Ink.font(36, bold: true)).tracking(8).foregroundStyle(Ink.accent)
-                    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(Ink.crust).overlay(Rectangle().stroke(Ink.accent))
-                }
-                HStack(spacing: 8) {
-                    if model.busy { Button("CANCEL") { model.cancelWork() }.buttonStyle(FlatButtonStyle(color: Ink.warning)); ProgressView() }
-                    else {
-                        Button("PAIR IPHONE") { model.pair() }.buttonStyle(FlatButtonStyle())
-                        Button("SYNC") { model.sync() }.buttonStyle(FlatButtonStyle()).disabled(model.pairedOrigin == nil)
+            VStack(alignment: .leading, spacing: 12) {
+                Group {
+                    HStack {
+                        Link("Privacy Policy", destination: URL(string: "https://manadj.murtaza.earth/ios/privacy.html")!)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                        Link("Support", destination: URL(string: "https://manadj.murtaza.earth/ios/support.html")!)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                     }
+                    Divider().overlay(Ink.edge)
+                    SectionLabel(title: "DESKTOP · PHONE SYNC")
                 }
+                Text("On your computer, enable Settings → Library → Phone sync. Choose its name and enter the pairing code. Both devices must be on the same trusted Wi-Fi.").font(Ink.font(14)).foregroundStyle(Ink.muted)
+                LANPairing(allowChange: true)
                 CloudSyncPanel(controller: model.cloudSync, tracks: model.snapshot?.tracks ?? [], importConfiguration: model.configureCloudSync)
                 Text(model.status).font(Ink.font(12)).foregroundStyle(Ink.muted)
                 Text("LAN sync uses the desktop's HTTP listener. Audio, library data and pairing credentials are not encrypted in transit on that connection. Use a trusted private network.").font(Ink.font(11)).foregroundStyle(Ink.warning)
@@ -55,7 +41,7 @@ struct SettingsView: View {
                 Button("SYNC + ALL AUDIO") { bulkConfirmation = true }.buttonStyle(FlatButtonStyle()).disabled(model.busy || model.pairedOrigin == nil)
                 Text("Normal sync caches the library, browser previews and full waveforms. Audio downloads when loaded. All audio can use substantial storage. This slice does not automatically remove old revisions.").font(Ink.font(11)).foregroundStyle(Ink.muted)
                 if model.pairedOrigin != nil { Button("FORGET DESKTOP") { forgetConfirmation = true }.buttonStyle(FlatButtonStyle(color: Ink.danger)).disabled(model.busy) }
-                if !syncOnly {
+                Group {
                 Divider().overlay(Ink.edge)
                 Button("LISTEN TO LOCAL LIVE · PROTOTYPE") { liveConfirmation = true }.buttonStyle(FlatButtonStyle()).disabled(model.busy || model.pairedOrigin == nil || model.recording)
                 Text("Desktop: turn on LOCAL LIVE. Replaces this phone's playback; audio downloads first. Trusted LAN only. Sampled-state timing is experimental.").font(Ink.font(11)).foregroundStyle(Ink.warning)
@@ -86,7 +72,7 @@ struct SettingsView: View {
                 Text("Native SwiftUI interface · AVFoundation audio output and file decoding · shared C++ DSP engine · Swift library and Follow ranking. This is implementation work, not a verified release.").font(Ink.font(12)).foregroundStyle(Ink.muted)
                 Text("Still missing: desktop write-back, saved imports browser, Session replay/timeline, sync groups/phase alignment, scratch gestures, stems, heard-latency calibration, full detail-waveform editing and four-channel output. Read the Android coverage map in ios/FEATURE_COVERAGE.md.").font(Ink.font(12)).foregroundStyle(Ink.warning)
                 }
-            }.padding(syncOnly ? 4 : 16)
+            }.padding(16)
         }.background(Ink.base)
         .confirmationDialog("Replace phone playback with your paired desktop?", isPresented: $liveConfirmation) {
             Button("Listen to local live") { model.startLocalLive() }
@@ -102,3 +88,133 @@ struct SettingsView: View {
     }
 }
 import CEngine
+
+/// Resolve the advertised host name, never persist a DHCP address or broadcast a code.
+@MainActor
+private final class DesktopBrowser: NSObject, ObservableObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
+    @Published var choices = [String: URL]()
+    @Published var hint = "Finding desktops…"
+    private let browser = NetServiceBrowser()
+    private var services = [String: NetService]()
+    func start() {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--performance-ui-fixture") { return }
+        #endif
+        browser.delegate = self
+        browser.searchForServices(ofType: "_manadj._tcp.", inDomain: "local.")
+    }
+    func stop() {
+        browser.stop()
+        for service in services.values { service.stop() }
+        services.removeAll()
+        choices.removeAll()
+    }
+    func netServiceBrowser(_ browser: NetServiceBrowser, didFind service: NetService, moreComing: Bool) {
+        services[service.name] = service
+        service.delegate = self
+        service.resolve(withTimeout: 6)
+    }
+    func netServiceBrowser(_ browser: NetServiceBrowser, didRemove service: NetService, moreComing: Bool) {
+        services.removeValue(forKey: service.name)?.stop()
+        choices.removeValue(forKey: service.name)
+    }
+    func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
+        hint = "Check LAN access"
+    }
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        guard services[sender.name] === sender, let name = sender.hostName?.lowercased(),
+              name.hasSuffix(".local."), (1...65535).contains(sender.port) else { return }
+        var components = URLComponents()
+        components.scheme = "http"; components.host = String(name.dropLast()); components.port = sender.port
+        if let url = components.url { choices[sender.name] = url }
+    }
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
+        hint = "Retry discovery"
+    }
+}
+
+struct LANPairing: View {
+    @EnvironmentObject private var model: AppModel
+    @StateObject private var browser = DesktopBrowser()
+    @State private var selection = ""
+    @State private var code = ""
+    @State private var changing = false
+    @State private var help = false
+    var allowChange = false
+
+    static func normalized(_ input: String) -> String? {
+        let raw = input.uppercased().filter { !$0.isWhitespace && $0 != "-" }
+        guard raw.utf8.count == 10, raw.allSatisfy({ "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains($0) }) else { return nil }
+        return String(raw.prefix(5)) + "-" + String(raw.suffix(5))
+    }
+    private var chosen: String {
+        if !selection.isEmpty { return selection }
+        return browser.choices.count == 1 ? browser.choices.keys.first ?? "" : ""
+    }
+    private var progress: String {
+        guard let p = model.syncProgress else { return "Connecting…" }
+        let name = p.phase == .audio ? "Audio" : p.phase == .details ? "Waves" : p.phase == .previews ? "Previews" : "Library"
+        return p.total > 0 ? "\(name) \(p.completed)/\(p.total)" : name
+    }
+    var body: some View {
+        VStack(spacing: 2) {
+            if model.busy {
+                HStack { ProgressView().controlSize(.small); Text(progress) }.frame(height: 30)
+                Button("CANCEL") { model.cancelWork() }.buttonStyle(PerformanceKeyStyle(color: Ink.warning)).frame(height: 44)
+            } else if let host = model.syncConnection?.baseURL.host, !changing {
+                HStack(spacing: 5) {
+                    Image(systemName: "desktopcomputer").foregroundStyle(Ink.play)
+                    Text(host.replacingOccurrences(of: "-manadj.local", with: "")).truncationMode(.middle)
+                }.frame(height: 30)
+                HStack(spacing: 3) {
+                    Button("SYNC") { model.sync() }.buttonStyle(PerformanceKeyStyle(color: Ink.play))
+                    if allowChange {
+                        Button("CHANGE") { changing = true }.buttonStyle(PerformanceKeyStyle())
+                    } else {
+                        Button { help = true } label: { Image(systemName: "info.circle") }
+                            .buttonStyle(PerformanceKeyStyle()).frame(width: 44).accessibilityLabel("Sync details")
+                    }
+                }.frame(height: 44)
+            } else {
+                HStack(spacing: 4) {
+                    Menu {
+                        ForEach(browser.choices.keys.sorted(), id: \.self) { name in
+                            Button(name) { selection = name; code = "" }
+                        }
+                        Button("Search again") { selection = ""; code = ""; browser.stop(); browser.start() }
+                        if changing { Button("Keep current desktop") { changing = false } }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "desktopcomputer")
+                            Text(chosen.isEmpty ? (browser.choices.isEmpty ? browser.hint : "Select desktop") : chosen.replacingOccurrences(of: "manaDJ on ", with: "")).truncationMode(.middle)
+                            Image(systemName: "chevron.down").font(.system(size: 9))
+                        }.frame(maxWidth: .infinity)
+                    }.accessibilityIdentifier("desktop-chooser")
+                    Button { help = true } label: { Image(systemName: "questionmark.circle").frame(width: 32, height: 30) }
+                        .accessibilityLabel("Pairing help")
+                }.frame(height: 30)
+                .onAppear { browser.start() }.onDisappear { browser.stop() }
+                HStack(spacing: 3) {
+                    SecureField("LAN code", text: $code)
+                        .textInputAutocapitalization(.characters).autocorrectionDisabled().keyboardType(.asciiCapable)
+                        .accessibilityLabel("LAN pairing code").padding(.leading, 5)
+                        .frame(maxWidth: .infinity, minHeight: 44).background(Ink.crust, in: RoundedRectangle(cornerRadius: 8))
+                    Button("PAIR") {
+                        guard let url = browser.choices[chosen] else { return }
+                        model.pair(desktop: url, code: code)
+                        code = ""; changing = false
+                    }.buttonStyle(PerformanceKeyStyle(active: Self.normalized(code) != nil && browser.choices[chosen] != nil))
+                        .frame(width: 54, height: 44).disabled(Self.normalized(code) == nil || browser.choices[chosen] == nil)
+                        .accessibilityIdentifier("lan-pair")
+                }.frame(height: 44)
+            }
+        }.font(Ink.font(12, bold: true)).lineLimit(1).minimumScaleFactor(0.75)
+        .padding(2).frame(maxWidth: .infinity).frame(height: 80)
+        .background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
+        .alert(model.pairedOrigin != nil && !changing ? "Desktop sync" : "Pair on Wi-Fi", isPresented: $help) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.pairedOrigin != nil && !changing ? model.status + "\nOpen Settings to download all audio or change desktops." : "On the same trusted Wi-Fi, open Settings → Library → Phone sync on your computer. Enable phone sync, select that computer here, and enter its ten-character pairing code. Allow Local Network access. Traffic is unencrypted.")
+        }
+    }
+}

@@ -264,14 +264,14 @@ HStack(spacing: 0) {
     @ViewBuilder private var nativeCenterModePicker: some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 0) { centerGlassButtons }
+            GlassEffectContainer(spacing: 3) { centerGlassButtons }
         } else { plainCenterTabs }
         #else
         plainCenterTabs
         #endif
     }
     private var centerGlassButtons: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 3) {
             ForEach(["FX", "FEEDBACK", "AUDIO", "SYNC"], id: \.self) { tab in
                 let selected = feedback.contextual == tab || (tab == "AUDIO" && feedback.contextual == "OUTPUT")
                 Button {
@@ -282,12 +282,12 @@ HStack(spacing: 0) {
                         .font(.system(size: 15)).frame(maxWidth: .infinity, minHeight: 44)
                         .modifier(CenterSelectionGlass(selected: selected))
                 }.buttonStyle(.plain).contentShape(Capsule())
-                    .foregroundStyle(selected ? Ink.accent : Ink.text)
+                    .foregroundStyle(selected ? Color.white : Ink.text)
                     .accessibilityLabel(tab == "FEEDBACK" ? "Feedback" : tab.capitalized)
                     .accessibilityIdentifier(tab == "FEEDBACK" ? "feedback-open" : "center-tab-" + tab.lowercased())
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
-        }.padding(3).background(Ink.panel, in: Capsule())
+        }.padding(.vertical, 3)
     }
     private var mixer: some View {
         HStack(spacing: 0) {
@@ -316,7 +316,7 @@ HStack(spacing: 0) {
                 }.frame(height: 44).accessibilityIdentifier("compact-session-recording-row")
                 Spacer(minLength: 0)
                 centerModePicker
-                contextPanel.frame(height: 80, alignment: .top).clipped()
+                contextPanel.frame(height: 80)
                 if xf { PerformanceFader(value: Binding(get: { (model.crossfade + 1) / 2 }, set: { model.crossfade = $0 * 2 - 1; model.set(MDJCrossfade, 0, model.crossfade) }), color: Ink.accent, vertical: false, label: "Crossfader").frame(height: 40).feedbackTarget("Crossfader") }
             }.padding(.horizontal, 3)
             channel(1).frame(width: 42)
@@ -325,16 +325,14 @@ HStack(spacing: 0) {
     }
     @ViewBuilder private var contextPanel: some View {
         if feedback.contextual == "SYNC" {
-            SettingsView(syncOnly: true).accessibilityIdentifier("center-sync-panel")
+            LANPairing().accessibilityElement(children: .contain).accessibilityIdentifier("center-sync-panel")
         } else if feedback.contextual == "FX" {
             fxCard
-        } else {
-            ScrollView {
-                if feedback.contextual == "FEEDBACK" { LiveFeedbackToolbar(session: feedback, model: model) }
-                else if feedback.contextual == "OUTPUT" { outputContext }
-                else if feedback.contextual == "HEARD" { heardContext }
-            }
-        }
+        } else if feedback.contextual == "FEEDBACK" {
+            LiveFeedbackToolbar(session: feedback, model: model)
+        } else if feedback.contextual == "OUTPUT" {
+            outputContext
+        } else { heardContext }
     }
     private func knobColumn(_ index: Int) -> some View {
         VStack(spacing: 0) {
@@ -382,19 +380,29 @@ HStack(spacing: 0) {
         }
     }
     private var outputContext: some View {
-        VStack(spacing: 4) {
-            HStack { Text("OUTPUT"); Spacer(); Button("×") { feedback.contextual = "FX" } }.font(Ink.font(11, bold: true))
-            Text(outputDescription.isEmpty ? "No output route" : outputDescription).font(Ink.font(10)).lineLimit(2)
-            NativeRoutePicker().frame(height: 28).accessibilityLabel("Choose system audio output")
-            Toggle("SPLIT MONO", isOn: $model.splitOutput).font(Ink.font(9)).onChange(of: model.splitOutput) { _, on in model.noteFeedbackAction("split-mono", value: on ? 1 : 0); model.audio?.splitOutput(on) }
-            Text("L master / R cue. DJ splitter needed.").font(Ink.font(8)).foregroundStyle(Ink.muted)
-        }.padding(5).background(Ink.panel).onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in outputRoute = AVAudioSession.sharedInstance().currentRoute }
+        HStack(spacing: 5) {
+            NativeRoutePicker().frame(width: 44, height: 44).accessibilityLabel("Choose system audio output")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(outputDescription.isEmpty ? "No output route" : outputDescription)
+                    .font(Ink.font(12, bold: true)).lineLimit(1).truncationMode(.middle)
+                Toggle("Split mono", isOn: $model.splitOutput)
+                    .onChange(of: model.splitOutput) { _, on in
+                        model.noteFeedbackAction("split-mono", value: on ? 1 : 0)
+                        model.audio?.splitOutput(on)
+                    }.accessibilityHint("Use a DJ splitter cable. Left is master, right is cue.")
+                Text(model.splitOutput ? "L master / R cue" : "DJ splitter for cue")
+                    .foregroundStyle(Ink.muted)
+            }.font(Ink.font(11)).lineLimit(1).minimumScaleFactor(0.75)
+        }.padding(.horizontal, 6).frame(maxWidth: .infinity).frame(height: 80)
+            .background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
+            .accessibilityElement(children: .contain).accessibilityIdentifier("center-output-panel")
     }
     private var heardContext: some View {
-        VStack(spacing: 5) {
-            HStack { Text("HEARD"); Spacer(); Button("×") { feedback.contextual = "FX" } }.font(Ink.font(11, bold: true))
-            Text("Heard-latency calibration isn't implemented on iOS yet. Quantize still uses the engine timeline.").font(Ink.font(10)).foregroundStyle(Ink.warning)
-        }.padding(5).background(Ink.panel)
+        HStack(spacing: 3) {
+            Text("Quantize uses engine time. Latency calibration unavailable.").font(Ink.font(11)).minimumScaleFactor(0.8)
+            Button { feedback.contextual = "FX" } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
+                .accessibilityLabel("Close latency info")
+        }.padding(5).frame(height: 80).background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
     }
     private var fxCard: some View {
         VStack(spacing: 2) {
@@ -434,8 +442,8 @@ private struct CenterSelectionGlass: ViewModifier {
     let selected: Bool
     @ViewBuilder func body(content: Content) -> some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), selected {
-            content.glassEffect(.regular.tint(Ink.accent.opacity(0.2)).interactive(), in: Capsule())
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.tint(selected ? Ink.accent.opacity(0.72) : nil).interactive(), in: Capsule())
         } else { content }
         #else
         content

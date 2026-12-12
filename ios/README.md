@@ -44,7 +44,7 @@ The Core integration tests start a loopback-only Python fixture with synthetic a
 
 - Perform has A/B and C/D workspaces, pads, cue/play, loop/jump, pitch/bend, key lock, EQ/filter/fader/PFL, crossfader and Beat FX.
 - Files imports a platform-decodable mono/stereo file into app-owned storage. Ogg support is not promised by AVFoundation.
-- Settings pairs with the desktop's opt-in Phone sync LAN listener. Match the code on the desktop. The token is saved in device-only Keychain storage, not UserDefaults or source.
+- Enable Settings → Library → Phone sync on the desktop. In the mixer’s computer tab or iOS Settings, select the advertised desktop and enter its ten-character pairing code. Bonjour resolves the desktop’s local hostname on a trusted LAN. The device-only Keychain stores the code. Existing token pairings continue to work. To replace a legacy address, use Change in Settings.
 - Sync caches the snapshot and previews. Audio downloads on load, or through a separately confirmed all-audio download. Downloaded files must match `X-Audio-Rev` and the snapshot size before atomic replacement.
 - Library supports search, playlists/play order, sort, single-tag and exact-energy selection, downloaded-only and Follow. The core supports more filters than the current UI exposes.
 - REC captures the engine's stereo master into a finalized WAV. Only completed `.wav` files appear in Saved recordings. Interrupted/failed `.partial` files are not offered as saved recordings.

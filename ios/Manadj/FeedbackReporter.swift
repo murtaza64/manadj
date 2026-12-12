@@ -118,32 +118,37 @@ struct LiveFeedbackToolbar: View {
     @ObservedObject var session: LiveFeedbackSession
     @ObservedObject var model: AppModel
     var body: some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 4) {
-                Text(session.recording ? "● \(session.seconds)s / 120" : "FEEDBACK").foregroundStyle(session.recording ? Ink.danger : Ink.accent).font(Ink.font(9, bold: true))
-                Spacer(minLength: 0)
-                Button("×") { session.close() }.disabled(session.sending).font(Ink.font(18)).accessibilityLabel("Close feedback toolbar")
+        VStack(spacing: 2) {
+            if session.sending {
+                HStack { ProgressView().controlSize(.small); Text("Sending…").font(Ink.font(11)) }
+                    .frame(height: 30).accessibilityElement(children: .contain).accessibilityIdentifier("feedback-center-sending")
+            } else if let status = session.deliveryStatus ?? session.message {
+                HStack(spacing: 2) {
+                    Text(status).font(Ink.font(10)).lineLimit(2).minimumScaleFactor(0.8)
+                        .accessibilityIdentifier("feedback-center-delivery")
+                    Button { session.deliveryStatus = nil; session.message = nil } label: {
+                        Image(systemName: "checkmark").frame(width: 30, height: 30)
+                    }.accessibilityLabel("Dismiss feedback status")
+                }.frame(height: 30)
+            } else {
+                HStack(spacing: 2) {
+                    ForEach(["USE APP", "POINT", "DRAW"], id: \.self) { mode in
+                        Button(mode) { session.mode = mode }
+                            .buttonStyle(PerformanceKeyStyle(color: Ink.accent, active: session.mode == mode))
+                    }
+                }.frame(height: 30)
             }
             HStack(spacing: 3) {
-                Button(session.recording ? "STOP" : session.requestingMicrophone ? "MIC…" : "REC") {
+                Button(session.recording ? "■ \(session.seconds)s" : session.requestingMicrophone ? "MIC…" : "REC") {
                     if session.recording { model.noteFeedbackAction("feedback-voice-stop"); session.stopVoice() }
                     else { Task { await session.startVoice(directory: model.feedbackQueueRoot.appendingPathComponent("voice-drafts"), audio: model.audio); if session.recording { model.noteFeedbackAction("feedback-voice-start") } } }
                 }.buttonStyle(PerformanceKeyStyle(color: Ink.danger, active: session.recording)).disabled(session.requestingMicrophone || session.sending).accessibilityIdentifier("feedback-rec")
                 Button("REVIEW") { session.stopVoice(); session.mode = "USE APP"; session.reviewing = true }.buttonStyle(PerformanceKeyStyle(color: Ink.play)).accessibilityIdentifier("feedback-review-open")
+                Button { session.close() } label: { Image(systemName: "xmark") }
+                    .buttonStyle(PerformanceKeyStyle(color: Ink.muted)).frame(width: 44)
+                    .accessibilityLabel("Close feedback toolbar")
             }.frame(height: 44).disabled(session.sending)
-            if session.sending {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack { ProgressView().controlSize(.small); Text("SENDING TO DESKTOP…").font(Ink.font(9)) }
-                    Text(model.syncConnection?.baseURL.absoluteString ?? "No desktop paired").font(Ink.font(8)).lineLimit(1)
-                }.accessibilityElement(children: .contain).accessibilityIdentifier("feedback-center-sending")
-            } else if let status = session.deliveryStatus {
-                Text(status).font(Ink.font(9)).foregroundStyle(Ink.warning).accessibilityIdentifier("feedback-center-delivery")
-            }
-            HStack(spacing: 2) {
-                ForEach(["USE APP", "POINT", "DRAW"], id: \.self) { mode in Button(mode) { session.mode = mode }.buttonStyle(PerformanceKeyStyle(color: Ink.accent, active: session.mode == mode)) }
-            }.frame(height: 28)
-            if let message = session.message { Text(message).font(Ink.font(8)).foregroundStyle(Ink.warning).lineLimit(3) }
-        }.padding(3).background(Ink.accent.opacity(0.06)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Ink.accent.opacity(0.5)))
+        }.padding(2).frame(height: 80).background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
             .accessibilityElement(children: .contain).accessibilityIdentifier("feedback-live-toolbar")
     }
 }

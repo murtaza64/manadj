@@ -42,8 +42,7 @@ struct DeckViewState {
     @Published var busy = false
     @Published var status = "Offline library"
     @Published var error: String?
-    @Published var pairingCode: String?
-    @Published var origin = UserDefaults.standard.string(forKey: "desktop.origin") ?? "http://"
+    private var origin = UserDefaults.standard.string(forKey: "desktop.origin") ?? "http://"
     @Published var recording = false
     @Published var recordings: [URL] = []
     @Published var loadTarget = 0
@@ -179,7 +178,9 @@ struct DeckViewState {
                 } catch { self.error = "Saved private sync configuration needs review: " + error.localizedDescription }
             }
             if !ProcessInfo.processInfo.arguments.contains("--library-ui-fixture"), !ProcessInfo.processInfo.arguments.contains("--performance-ui-fixture"), !ProcessInfo.processInfo.arguments.contains("--usb-ui-fixture"), !ProcessInfo.processInfo.arguments.contains("--sync-progress-ui-fixture"), let url = URL(string: origin), let token = PairingKeychain.token(for: origin) {
-                connection = try DesktopConnection(url: url, deviceToken: token, deviceId: deviceId, deviceName: UIDevice.current.name)
+                let byCode = token.hasPrefix("lan-code:")
+                connection = try DesktopConnection(url: url, pairCode: byCode ? String(token.dropFirst(9)) : nil,
+                    deviceToken: byCode ? nil : token, deviceId: deviceId, deviceName: UIDevice.current.name)
             }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--sync-progress-ui-fixture") {
@@ -433,38 +434,35 @@ struct DeckViewState {
         liveStatus = "Listening · sampled state prototype"
     }
 
-    func pair() {
-        guard !busy else { return }
+    func pair(desktop: URL, code: String) {
+        guard !busy, let normalized = LANPairing.normalized(code) else { return }
         task?.cancel()
         busy = true
+        status = "Checking pairing code…"
         task = Task {
-            defer { busy = false; pairingCode = nil }
+            defer { busy = false }
             do {
-                let requestedOrigin = origin.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard let url = URL(string: requestedOrigin) else { throw AppFailure("Enter the desktop address shown in Phone sync settings") }
-                let candidate = try DesktopConnection(url: url)
-                let client = SyncClient(candidate)
-                let ticket = try await client.requestPairing(deviceId: deviceId, deviceName: UIDevice.current.name)
-                pairingCode = ticket.matchCode
-                status = "Approve this iPhone on the desktop. Match the code below."
-                let deadline = Date().addingTimeInterval(Double(ticket.expiresSeconds))
-                while Date() < deadline {
-                    try await Task.sleep(for: .seconds(2))
-                    let result = try await client.pollPairing(ticket)
-                    if result.status == "approved", let token = result.token {
-                        let canonicalOrigin = candidate.baseURL.absoluteString
-                        try PairingKeychain.save(token, origin: canonicalOrigin)
-                        origin = canonicalOrigin
-                        connection = try DesktopConnection(url: url, deviceToken: token, deviceId: deviceId, deviceName: UIDevice.current.name)
-                        UserDefaults.standard.set(origin, forKey: "desktop.origin")
-                        status = "Paired. Ready to sync."
-                        return
-                    }
-                    if result.status != "pending" { throw AppFailure("Pairing \(result.status). Request again when the desktop is ready.") }
-                }
-                throw AppFailure("Pairing expired. Try again.")
+                let candidate = try DesktopConnection(url: desktop, pairCode: normalized,
+                    deviceId: deviceId, deviceName: UIDevice.current.name)
+                // The existing listener authenticates even an empty preview request.
+                // Don't replace an existing pairing or library on a failed attempt.
+                _ = try await SyncClient(candidate).previews([])
+                try Task.checkCancellation()
+                let previous = pairedOrigin
+                let name = candidate.baseURL.absoluteString
+                try PairingKeychain.save("lan-code:" + normalized, origin: name)
+                connection = candidate
+                origin = name
+                UserDefaults.standard.set(name, forKey: "desktop.origin")
+                if let previous, previous != name { try? PairingKeychain.save(nil, origin: previous) }
+                status = "Paired. Ready to sync."
             } catch is CancellationError { status = "Pairing cancelled" }
-            catch { self.error = error.localizedDescription }
+            catch {
+                status = "Pairing failed"
+                self.error = (error as? SyncError)?.status == 401
+                    ? "Check the pairing code in Phone sync on the selected desktop."
+                    : error.localizedDescription
+            }
         }
     }
     func sync(allAudio: Bool = false) {
@@ -559,14 +557,20 @@ struct DeckViewState {
                 decks[deck].loading = false
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 do {
-                    let detail = try await repository.detail(track, connection: connection)
+                    let detail: PreviewWaveform
+                    if let cached = await repository.store.detail(track) {
+                        detail = cached
+                    } else {
+                        decks[deck].waveformNotice = "Drawing waveform…"
+                        detail = try await LocalDeckWave.generate(url, duration: duration)
+                    }
                     try Task.checkCancellation()
                     guard deckLoadIDs[deck] == loadID else { return }
                     decks[deck].waveform = detail
-                    decks[deck].waveformNotice = detail == nil ? "Full waveform not generated on desktop" : nil
+                    decks[deck].waveformNotice = nil
                 } catch {
                     guard !Task.isCancelled, deckLoadIDs[deck] == loadID else { return }
-                    decks[deck].waveformNotice = "Full waveform unavailable locally. Audio remains playable."
+                    decks[deck].waveformNotice = "Waveform unavailable. Sync with desktop to retry."
                 }
                 // Never magnify the 256-bin browser preview into a performance lane.
                 let ids = await repository.downloadedIds()

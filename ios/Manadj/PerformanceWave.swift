@@ -499,3 +499,62 @@ struct PerformanceWave: UIViewRepresentable {
     weak var owner: PerformanceWaveView?
     override func draw(_ rect: CGRect) { owner?.drawContent(rect, cpuWave: false) }
 }
+
+import AVFoundation
+import Accelerate
+
+/// Older snapshots may have audio and only a thumbnail. Read PCM in bounded
+/// blocks off the audio thread. Never replace the desktop's revisioned file.
+enum LocalDeckWave {
+    static func generate(_ url: URL, duration: Double) async throws -> PreviewWaveform {
+        let worker = Task.detached(priority: .utility) { try analyze(url, duration: duration) }
+        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+    }
+
+    private static func analyze(_ url: URL, duration: Double) throws -> PreviewWaveform {
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let rate = Int(file.processingFormat.sampleRate)
+        let n = 512
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 16384),
+              let plan = vDSP_DFT_zop_CreateSetup(nil, vDSP_Length(n), .FORWARD) else {
+            throw AppFailure("Unable to prepare local waveform")
+        }
+        defer { vDSP_DFT_DestroySetup(plan) }
+        let window = vDSP.window(ofType: Float.self, usingSequence: .hanningDenormalized, count: n, isHalfWindow: false)
+        let zero = [Float](repeating: 0, count: n)
+        var samples = zero, real = zero, imag = zero, power = zero
+        let edges = [0, 120, 250, 500, 1000, 2000, 4000, 8000, rate / 2]
+            .map { min(n / 2, Int((Double($0 * n) / Double(rate)).rounded())) }
+        var bands = [UInt8]()
+        while file.framePosition < file.length {
+            try Task.checkCancellation()
+            try file.read(into: pcm, frameCount: pcm.frameCapacity)
+            let count = Int(pcm.frameLength)
+            guard count > 0, let channels = pcm.floatChannelData else { break }
+            for start in stride(from: 0, to: count, by: n) {
+                let length = min(n, count - start)
+                var levels = [Float](repeating: 0, count: 8)
+                for channel in 0..<min(2, Int(pcm.format.channelCount)) {
+                    if length < n { samples = zero }
+                    vDSP_vmul(channels[channel] + start, 1, window, 1, &samples, 1, vDSP_Length(length))
+                    vDSP_DFT_Execute(plan, samples, zero, &real, &imag)
+                    vDSP_vsq(real, 1, &power, 1, vDSP_Length(n / 2))
+                    vDSP_vma(imag, 1, imag, 1, power, 1, &power, 1, vDSP_Length(n / 2))
+                    power.withUnsafeBufferPointer { bins in
+                        for b in 0..<8 where edges[b+1] > edges[b] {
+                            var sum: Float = 0
+                            vDSP_sve(bins.baseAddress! + edges[b], 1, &sum, vDSP_Length(edges[b+1] - edges[b]))
+                            levels[b] = max(levels[b], sum)
+                        }
+                    }
+                }
+                for value in levels {
+                    let amplitude = sqrt(value) * 4 / Float(n)
+                    bands.append(UInt8(255 * sqrt(min(1, amplitude))))
+                }
+            }
+            if bands.count > 32 * 1024 * 1024 { throw AppFailure("Local waveform too large") }
+        }
+        return try .localDetail(bands: bands, sampleRate: rate, hop: n, duration: duration)
+    }
+}
