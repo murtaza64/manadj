@@ -76,6 +76,7 @@ jobs:
       - name: Test first run, encrypted collection, pairing and LAN audio
         run: |
           export PATH="$PWD/build/release/win/ffmpeg:$PATH"
+          uv sync --frozen
           uv run --no-sync pytest -q tests/test_onboarding*.py tests/test_device_listener.py tests/test_device_sync.py tests/lan_fixture/test_serve.py
           cd frontend
           ./node_modules/.bin/vitest run src/onboarding src/setup src/settings
