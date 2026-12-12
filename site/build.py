@@ -234,7 +234,7 @@ def validate_site(root: Path) -> dict[Path, Links]:
     return pages
 
 
-DEPLOYABLE = ("index.html", "install.html", "CNAME", "help", "assets", "shots", "media")
+DEPLOYABLE = ("index.html", "install.html", "CNAME", "help", "assets", "shots", "media", "ios")
 
 
 def copy_deployable(source: Path, destination: Path) -> None:
@@ -335,6 +335,9 @@ def build(site: Path = SITE, output: Path = SITE, app_public: Path | None = None
     # Validate fresh output, never stale generated pages from a previous build.
     with tempfile.TemporaryDirectory(prefix="manadj-help-") as tmp:
         stage = Path(tmp).resolve()
+        (stage / "ios").mkdir()
+        for page_name in ("privacy.html", "support.html", "style.css"):
+            shutil.copyfile(site / "ios" / page_name, stage / "ios" / page_name)
         for name in ("assets", "shots", "media"):
             if (site / name).is_dir():
                 shutil.copytree(site / name, stage / name)

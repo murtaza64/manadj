@@ -25,7 +25,7 @@ class HelpBuildTests(unittest.TestCase):
         self.source = self.root / "source"
         # Use the actual pitch, templates, fonts and media. Test articles are
         # isolated from concurrently authored manual content.
-        for name in ("templates", "assets", "shots", "media", "workshop-audio"):
+        for name in ("templates", "assets", "shots", "media", "ios", "workshop-audio"):
             shutil.copytree(SITE / name, self.source / name)
         shutil.copytree(SITE / "content", self.source / "content", ignore=shutil.ignore_patterns("help"))
         shutil.copyfile(SITE / "CNAME", self.source / "CNAME")
@@ -73,7 +73,7 @@ class HelpBuildTests(unittest.TestCase):
                 if not urlsplit(raw).scheme and not urlsplit(raw).netloc:
                     self.assertTrue(urlsplit(urljoin(base, raw)).path.startswith("/project-name/"), raw)
         manual = self.public / "manual"
-        self.assertEqual({p.name for p in manual.iterdir()}, {"index.html", "install.html", "CNAME", "help", "assets", "shots", "media"})
+        self.assertEqual({p.name for p in manual.iterdir()}, {"index.html", "install.html", "CNAME", "help", "assets", "shots", "media", "ios"})
         for path in self.output.rglob("*"):
             if path.is_file():
                 self.assertEqual(path.read_bytes(), (manual / path.relative_to(self.output)).read_bytes())
@@ -190,6 +190,8 @@ class HelpBuildTests(unittest.TestCase):
         output = repo / ".site-dist"
         self.assertEqual({p.name for p in output.iterdir()}, set(DEPLOYABLE))
         self.assertTrue((output / "install.html").is_file())
+        for page in ("privacy.html", "support.html"):
+            self.assertIn("mailto:manadj@murtaza.earth", (output / "ios" / page).read_text())
         self.assertEqual((output / "CNAME").read_bytes(), (site / "CNAME").read_bytes())
         self.assertTrue((public / "manual" / "help" / "curate" / "index.html").is_file())
         self.assertFalse((site / "index.html").exists())
