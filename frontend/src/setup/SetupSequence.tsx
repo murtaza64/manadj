@@ -1,3 +1,4 @@
+import { TellMurt } from '../feedback/TellMurt';
 import { useEffect, useRef, useState } from 'react';
 import { guideStatus, saveSetupJourney, setGuideStatus, type SetupGuide } from './guides';
 import { guidePresentation } from './guidePresentation';
@@ -55,6 +56,7 @@ export function SetupSequence({ guides, onFinish, onPause = onFinish, initialInd
         <header className="setup-sequence-header">
           <span className="setup-eyebrow" role="status">{guide ? `Step ${index + 1} of ${guides.length} · ${guidePresentation(guide.id).category}` : 'Setup reviewed'}</span>
           {guide && <button className="btn btn-secondary btn-mini" onClick={onPause}>Finish later</button>}
+          {import.meta.env.VITE_TELL_MURT === '1' && <TellMurt setup />}
           {guide && <HelpLink {...guideHelp(guide.id)} label={`Help: ${guide.title}`} />}
         </header>
         <div className="setup-sequence-body" ref={body} tabIndex={-1}>

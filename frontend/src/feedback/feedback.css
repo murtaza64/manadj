@@ -231,3 +231,5 @@
 @media (max-width: 520px) { .feedback-bar { grid-template-columns: 1fr; grid-template-rows: 32px 174px 32px; } .feedback-complete { grid-column: 1; grid-row: 3; justify-content: flex-end; } }
 
 .feedback-tool-panel textarea { background: var(--base); color: var(--text); border: 1px solid var(--surface1); font: inherit; padding: 6px; }
+.tell-murt .feedback-screenshot { max-height: 35vh; align-self: center; flex: none; }
+.tell-murt .feedback-shot-tools { align-items: center; flex-wrap: wrap; }
