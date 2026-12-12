@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
-import { TellMurt } from './TellMurt';
+import { TesterFeedback } from './TesterFeedback';
 
 it('copies only a note and version with no account or network, even if capture fails', async () => {
   const host = document.createElement('div');
@@ -15,9 +15,11 @@ it('copies only a note and version with no account or network, even if capture f
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {configurable:true, value: function(this: HTMLDialogElement) { this.open = true; }});
   Object.defineProperty(HTMLDialogElement.prototype, 'close', {configurable:true, value: function(this: HTMLDialogElement) { this.open = false; }});
   try {
-    await act(async () => mounted.render(<TellMurt setup />));
+    await act(async () => mounted.render(<TesterFeedback setup />));
+    expect(host.textContent).toBe('Tell DJ REROLL');
     await act(async () => host.querySelector('button')!.click());
     const dialog = document.querySelector('dialog')!;
+    expect(dialog.querySelector('h2')?.textContent).toBe('Tell DJ REROLL');
     expect(dialog.textContent).not.toMatch(/GitHub|Queue/);
     const note = dialog.querySelector('textarea')!;
     await act(async () => {

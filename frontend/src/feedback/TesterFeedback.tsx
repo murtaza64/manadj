@@ -9,7 +9,7 @@ import './feedback.css';
 
 // The Windows tester build shares through the tester's own chat. No report
 // queue, diagnostics, network request, or account is involved.
-export function TellMurt({ setup = false }: { setup?: boolean }) {
+export function TesterFeedback({ setup = false }: { setup?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [open, setOpen] = useState(false);
   const [note, setNote] = useState('');
@@ -51,13 +51,13 @@ export function TellMurt({ setup = false }: { setup?: boolean }) {
           link.download = 'manaDJ-feedback.png';
           link.href = png;
           link.click();
-          setStatus('Attach the saved PNG in your chat with Murt.');
+          setStatus('Attach the saved PNG in your chat with DJ REROLL.');
           return;
         }
         const bytes = Uint8Array.from(atob(png.split(',')[1]), c => c.charCodeAt(0));
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': new Blob([bytes], { type: 'image/png' }) })]);
       }
-      setStatus((action === 'note' ? 'Note' : 'Screenshot') + ' copied. Paste it into your chat with Murt now (Ctrl+V).');
+      setStatus((action === 'note' ? 'Note' : 'Screenshot') + ' copied. Paste it into your chat with DJ REROLL now (Ctrl+V).');
     } catch {
       setStatus(action === 'note' ? 'Select your note and press Ctrl+C to copy it.' :
         action === 'image' ? 'Clipboard unavailable. Try Save PNG.' : 'Could not save. Use Win+Shift+S to capture the preview.');
@@ -66,11 +66,11 @@ export function TellMurt({ setup = false }: { setup?: boolean }) {
 
   return <>
     <button type="button" className={setup ? 'btn btn-secondary btn-mini' : 'btn btn-toolbar'}
-      disabled={busy} onClick={() => void begin()} aria-haspopup="dialog">Tell Murt</button>
-    {open && createPortal(<dialog ref={dialog} className="feedback-dialog tell-murt" aria-label="Tell Murt"
+      disabled={busy} onClick={() => void begin()} aria-haspopup="dialog">Tell DJ REROLL</button>
+    {open && createPortal(<dialog ref={dialog} className="feedback-dialog tester-feedback" aria-label="Tell DJ REROLL"
       data-focusable data-feedback-private onCancel={() => setOpen(false)}>
       <header className="feedback-header">
-        <h2>Tell Murt</h2>
+        <h2>Tell DJ REROLL</h2>
         <button className="btn btn-secondary btn-mini" onClick={() => setOpen(false)}>Close</button>
       </header>
       <div className="feedback-body">

@@ -1,4 +1,4 @@
-import { TellMurt } from '../feedback/TellMurt'
+import { TesterFeedback } from '../feedback/TesterFeedback'
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { FeedbackEntry } from '../feedback/FeedbackEntry'
 import './RootErrorBoundary.css'
@@ -59,7 +59,7 @@ export default class RootErrorBoundary extends Component<Props, State> {
           >
             RELOAD
           </button>
-          {import.meta.env.VITE_TELL_MURT === '1' ? <TellMurt /> : <FeedbackEntry readers={{
+          {import.meta.env.VITE_TESTER_FEEDBACK === '1' ? <TesterFeedback /> : <FeedbackEntry readers={{
             view: () => 'crash',
             crash: () => ({ name: error.name, message: error.message, stack: error.stack, component_stack: componentStack }),
           }} />}

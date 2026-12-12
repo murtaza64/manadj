@@ -107,7 +107,7 @@ popover so it stays reachable above modal dialogs without inerting them):
 
 ## Windows tester preview
 
-Tell Murt lets a tester copy a note with the build version, copy a marked
+Tell DJ REROLL lets a tester copy a note with the build version, copy a marked
 app screenshot, or save the PNG for an existing private chat. Sharing is
 manual. The same control appears during first run. No login is needed.
 

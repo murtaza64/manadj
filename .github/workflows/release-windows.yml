@@ -56,7 +56,7 @@ jobs:
           if [ ! -f "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then choco install innosetup -y --no-progress; fi
       - name: build installer
         env:
-          VITE_TELL_MURT: "1"
+          VITE_TESTER_FEEDBACK: "1"
         run: uv run scripts/release/build_windows.py --version "${{ steps.v.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
@@ -74,7 +74,7 @@ jobs:
           if ($result.ExitCode -ne 0) { throw "Installer failed: $($result.ExitCode)" }
           if (!(Test-Path "$install/manaDJ.exe")) { throw "Missing installed application" }
           Set-Location "$install/resources/backend"
-          if (!(Select-String -Path "frontend/dist/assets/*.js" -SimpleMatch "Tell Murt" -Quiet)) { throw "Missing tester feedback UI" }
+          if (!(Select-String -Path "frontend/dist/assets/*.js" -SimpleMatch "Tell DJ REROLL" -Quiet)) { throw "Missing tester feedback UI" }
           & "$install/resources/python/python.exe" -B -c "from sqlcipher3 import dbapi2; import pyrekordbox, zeroconf, backend.device_listener, backend.onboarding.rekordbox_import; print('Installed imports OK')"
       - name: Test first run, encrypted collection, pairing and LAN audio
         run: |
