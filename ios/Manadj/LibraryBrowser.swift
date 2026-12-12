@@ -9,6 +9,7 @@ struct LibraryBrowser: View {
     var onDrawerRelease: (CGFloat, CGFloat) -> Void = { _, _ in }
     var onLoad: (LibraryTrack) -> Bool
     let visibleDeckIndices: [Int]
+    var initialRows: [LibraryTrack] = []
     @FocusState private var searchFocused: Bool
     @State private var restoreSearchAfterError = false
     @State private var keyboardOpen = false
@@ -36,7 +37,8 @@ struct LibraryBrowser: View {
     private var referenceDecks: [BrowseFollowPolicy.Deck] { BrowseFollowPolicy.references(visibleFollowDecks) }
     private var followKey: String { followEnabled ? referenceDecks.map { "\($0.index):\($0.trackId ?? -1)" }.joined(separator: ",") + ":\(BrowseFollowPolicy.isPracticePause(visibleFollowDecks))" : "off" }
     @State private var selectedTrack: Int? = nil
-    @State private var rows: [LibraryTrack] = []
+    @State private var filteredRows: [LibraryTrack]?
+    private var rows: [LibraryTrack] { filteredRows ?? initialRows }
     @State private var followLabels: [Int: String] = [:]
     @State private var filtering = false
     @State private var firstRowTiming = "awaiting first row"
@@ -252,7 +254,7 @@ struct LibraryBrowser: View {
             else if sort == .playOrder { sort = .dateAdded }
         }
         private func filter() async {
-            guard let snapshot = model.snapshot else { rows = []; return }
+            guard let snapshot = model.snapshot else { filteredRows = []; return }
             filtering = true
             var q = LibraryQuery()
             q.search = search; q.playlistId = playlist; q.sort = sort; q.descending = sort == .dateAdded
@@ -286,7 +288,7 @@ struct LibraryBrowser: View {
                 return (plain.rows, plain.followLabels, [:])
             }.value
             guard !Task.isCancelled else { return }
-            rows = result.0; followLabels = result.1; followMatches = result.2; filtering = false
+            filteredRows = result.0; followLabels = result.1; followMatches = result.2; filtering = false
         }
     }
 

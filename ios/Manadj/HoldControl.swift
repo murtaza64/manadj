@@ -69,14 +69,21 @@ struct HoldControl: UIViewRepresentable {
             let preview = parent.canLatch()
             if preview && !intent.locked { button.slideProgress = max(-1, min(1, delta / threshold)); button.setNeedsLayout() }
             if intent.move(delta: delta, width: button.bounds.width, scale: scale, preview: preview) {
-                parent.latch?(); latchHaptic.impactOccurred(); button.showLatch()
+                button.hideHints(); parent.latch?(); latchHaptic.impactOccurred(); button.showLatch()
             }
         }
         weak var button: UIButton?
         private let haptic = UIImpactFeedbackGenerator(style: .light)
         init(_ parent: HoldControl) { self.parent = parent }
-        @objc func press() { guard !held else { return }; held = true; intent.begin(); haptic.impactOccurred(); parent.down(); button?.layer.removeAllAnimations(); button?.transform = CGAffineTransform(scaleX: parent.rounded ? 0.93 : 0.92, y: parent.rounded ? 0.93 : 0.92) }
-        @objc func endHold() { guard held else { return }; held = false; intent.end(); (button as? HoldButton)?.slideProgress = 0; button?.setNeedsLayout(); parent.up(); guard let button else { return }; if UIAccessibility.isReduceMotionEnabled { button.transform = .identity } else { UIView.animate(withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.4, initialSpringVelocity: 0, options: [.allowUserInteraction]) { button.transform = .identity } } }
+        @objc func press() { guard !held else { return }; held = true; intent.begin(); haptic.impactOccurred(); parent.down()
+            if parent.latch != nil {
+                (button as? HoldButton)?.scheduleHints { [weak self] in
+                    guard let self else { return false }
+                    return self.held && !self.intent.locked && self.parent.canLatch()
+                }
+            }
+            button?.layer.removeAllAnimations(); button?.transform = CGAffineTransform(scaleX: parent.rounded ? 0.93 : 0.92, y: parent.rounded ? 0.93 : 0.92) }
+        @objc func endHold() { guard held else { return }; held = false; (button as? HoldButton)?.hideHints(); intent.end(); (button as? HoldButton)?.slideProgress = 0; button?.setNeedsLayout(); parent.up(); guard let button else { return }; if UIAccessibility.isReduceMotionEnabled { button.transform = .identity } else { UIView.animate(withDuration: 0.32, delay: 0, usingSpringWithDamping: 0.4, initialSpringVelocity: 0, options: [.allowUserInteraction]) { button.transform = .identity } } }
     }
 }
 
@@ -86,6 +93,48 @@ private final class HoldButton: UIButton {
     private var originX: CGFloat = 0
     private let progressFill = CALayer()
     private let latchBadge = UILabel()
+    private var hintTask: Task<Void, Never>?
+    private let hints = ["chevron.left", "chevron.right"].map { symbol in
+        let config = UIImage.SymbolConfiguration(pointSize: 12, weight: .heavy)
+        let view = UIImageView(image: UIImage(systemName: symbol, withConfiguration: config))
+        view.contentMode = .center
+        view.layer.shadowOpacity = 1
+        view.layer.shadowRadius = 2
+        view.layer.shadowOffset = .zero
+        view.isAccessibilityElement = false
+        return view
+    }
+    func scheduleHints(whilePreviewing preview: @escaping @MainActor () -> Bool) {
+        hideHints()
+        hintTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard !Task.isCancelled, let self, self.window != nil, preview() else { return }
+            self.clipsToBounds = false
+            for (index, hint) in self.hints.enumerated() {
+                self.addSubview(hint)
+                hint.tintColor = self.ink
+                if !UIAccessibility.isReduceMotionEnabled {
+                    let pulse = CABasicAnimation(keyPath: "transform.translation.x")
+                    pulse.fromValue = 0
+                    pulse.toValue = index == 0 ? -2 : 2
+                    pulse.duration = 0.36
+                    pulse.autoreverses = true
+                    pulse.repeatCount = .infinity
+                    hint.layer.add(pulse, forKey: "outward")
+                }
+            }
+            self.setNeedsLayout()
+        }
+    }
+    func hideHints() {
+        hintTask?.cancel()
+        hintTask = nil
+        for hint in hints { hint.layer.removeAllAnimations(); hint.removeFromSuperview() }
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { hideHints() }
+    }
     override init(frame: CGRect) {
         super.init(frame: frame)
         progressFill.backgroundColor = UIColor.clear.cgColor
@@ -134,6 +183,10 @@ private final class HoldButton: UIButton {
         progressFill.backgroundColor = ink.withAlphaComponent(0.3).cgColor
         progressFill.cornerRadius = rounded ? bounds.height / 2 : 0
         CATransaction.commit()
+        for (index, hint) in hints.enumerated() where hint.superview != nil {
+            hint.frame = CGRect(x: index == 0 ? -10 : bounds.width, y: 0, width: 10, height: bounds.height)
+            hint.alpha = min(1, max(0, 1 + (index == 0 ? -slideProgress : slideProgress) * 2))
+        }
         latchBadge.frame = CGRect(x: slideProgress < 0 ? 3 : max(0, bounds.width - 24), y: 0, width: 21, height: bounds.height)
     }
 }

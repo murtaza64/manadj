@@ -99,7 +99,13 @@ struct PerformanceDeckControls: View {
                         }.foregroundStyle(color).frame(height: 36)
                         HStack(spacing: 0) {
                             Button(state.keyLock ? "KEY ON" : "KEY OFF") { model.set(MDJKeyLock, index, state.keyLock ? 0 : 1) }.buttonStyle(PerformanceKeyStyle(color: color, active: state.keyLock))
-                            Button("SYNC") {}.buttonStyle(PerformanceKeyStyle(color: color)).disabled(true).accessibilityHint("Sync groups not implemented on iOS")
+                            let limited = model.tempoSync.limited & (1 << index) != 0
+                            let linked = model.tempoSync.enabled(index)
+                            Button(limited ? "LIMIT" : "SYNC") { model.toggleTempoSync(index) }
+                                .buttonStyle(PerformanceKeyStyle(color: limited ? Ink.warning : color, active: linked))
+                                .disabled(model.liveListening)
+                                .accessibilityLabel("\(Ink.deckName(index)) tempo sync")
+                                .accessibilityValue(limited ? "Outside pitch range" : linked ? "On" : "Off")
                             Button("0") { model.set(MDJPitch, index, 0) }.buttonStyle(PerformanceKeyStyle(color: color)).frame(width: 36).accessibilityLabel("Reset pitch")
                         }.frame(height: 38)
                         HStack(spacing: 6) {
@@ -117,7 +123,7 @@ struct PerformanceDeckControls: View {
                         .overlay(UnevenRoundedRectangle(topLeadingRadius: 14, topTrailingRadius: 14).stroke(color.opacity(0.75), lineWidth: 1.5))
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-            }.clipped()
+            }.clipShape(Rectangle().inset(by: -10))
         }.frame(minHeight: compact ? 316 : 360)
     }
 }

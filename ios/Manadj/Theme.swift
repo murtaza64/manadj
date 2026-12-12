@@ -113,9 +113,9 @@ struct LibraryPreviewWave: View {
         let duration: Double = waveform.durationSecs > 0 ? waveform.durationSecs : (track.durationSecs ?? 0)
         guard duration > 0 else { return }
         for cue in track.hotCues {
-            guard cue.slot >= 0, cue.slot < Ink.cues.count, cue.time.isFinite, cue.time >= 0, cue.time <= duration else { continue }
+            guard let pad = cue.padIndex, pad < Ink.cues.count, cue.time.isFinite, cue.time >= 0, cue.time <= duration else { continue }
             let x = min(size.width - 3, CGFloat(cue.time / duration) * size.width)
-            let color = cueColor(slot: cue.slot, hex: cue.color)
+            let color = cueColor(slot: pad, hex: cue.color)
             context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(color))
             context.fill(Path(CGRect(x: x, y: 0, width: 3, height: 3)), with: .color(color))
         }

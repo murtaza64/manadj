@@ -10,7 +10,42 @@ import CEngine
 @testable import Manadj
 
 final class NativeAudioTests: XCTestCase {
+    func testImportedHotCuePads() throws {
+        let json = #"{"version":1,"tag_categories":[],"tags":[],"settings":{},"playlists":[],"tracks":[{"id":1,"file_name":"a","hot_cues":[{"slot":1,"time":0},{"slot":8,"time":2},{"slot":9,"time":3}]}]}"#
+        let track = try XCTUnwrap(SnapshotJson.parse(json).tracks.first)
+        XCTAssertEqual(track.hotCues.compactMap(\.padIndex), [0, 7])
+    }
+    func testMixerDetentAndTempo() throws {
+        var knob = KnobDetent(offset: -0.1)
+        XCTAssertEqual(knob.move(points: 30, initialOffset: -0.1), 0)
+        XCTAssertTrue(knob.snapped)
+        XCTAssertEqual(knob.move(points: 39, initialOffset: -0.1), 0)
+        XCTAssertEqual(knob.move(points: 41, initialOffset: -0.1), 1.0 / 264, accuracy: 1e-6)
+        XCTAssertEqual(knob.move(points: 38, initialOffset: -0.1), 0)
+        XCTAssertTrue(knob.snapped)
+        XCTAssertEqual(knob.move(points: 29, initialOffset: -0.1), 0)
+        var sync = DeckTempoSync()
+        var a = MDJDeck(), b = MDJDeck()
+        a.ready = true; a.bpm = 120; b.ready = true; b.bpm = 62
+        XCTAssertEqual(sync.members, 3)
+        XCTAssertEqual(try XCTUnwrap(sync.update([a,b])[1]), (60.0 / 62 - 1) * 100, accuracy: 1e-6)
+        XCTAssertEqual(sync.locked, 3)
+        XCTAssertEqual(try XCTUnwrap(sync.update([a,b], fader: (1, 0))[0]), (124.0 / 120 - 1) * 100, accuracy: 1e-6)
+        sync.toggle(1)
+        XCTAssertNil(sync.update([a,b])[1])
+        b.bpm = 150
+        sync.toggle(1)
+        XCTAssertEqual(sync.update([a,b])[1], -8)
+        XCTAssertEqual(sync.limited, 2)
+    }
     @MainActor func testLANPairingCode() {
+        XCTAssertEqual(LANPairing.localURL("Desk.local.")?.host, "desk.local")
+        XCTAssertEqual(LANPairing.localURL("Desk")?.port, 48127)
+        XCTAssertNil(LANPairing.localURL("192.168.1.2"))
+        XCTAssertNil(LANPairing.localURL("host.example.com"))
+        XCTAssertNil(LANPairing.localURL("host/path"))
+        XCTAssertEqual(LANPairing.typedURL("studio.local:48128")?.port, 48128)
+        XCTAssertNil(LANPairing.typedURL("studio.local:65536"))
         XCTAssertEqual(LANPairing.normalized(" abcde-23fgh "), "ABCDE-23FGH")
         XCTAssertEqual(LANPairing.normalized("ABCDE23FGH"), "ABCDE-23FGH")
         XCTAssertNil(LANPairing.normalized("ABCD"))

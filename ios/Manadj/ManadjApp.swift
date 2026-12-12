@@ -3,6 +3,7 @@ import AVFoundation
 import AVKit
 import UniformTypeIdentifiers
 import CEngine
+import ManadjCore
 
 @main struct ManadjApp: App {
     @StateObject private var model = AppModel()
@@ -35,6 +36,7 @@ struct WorkspaceView: View {
     @StateObject private var feedback = LiveFeedbackSession()
     @State private var outputRoute = AVAudioSession.sharedInstance().currentRoute
     @State private var browsing = false
+    @State private var preparedBrowser: (version: Int, rows: [LibraryTrack])?
     #if DEBUG
     @State private var browseActionCount = 0
     #endif
@@ -62,6 +64,15 @@ struct WorkspaceView: View {
             let landscape = geometry.size.width > geometry.size.height
             Group { if landscape { landscapeBody } else { portraitBody } }
                 .background(Ink.base)
+                .overlayPreferenceValue(KnobReadouts.self) { items in
+                    GeometryReader { proxy in
+                        let spots = KnobReadouts.positions(items, in: proxy)
+                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                            item.content.position(spots[index]).transition(.opacity)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                        .animation(.easeOut(duration: 0.12), value: items.map(\.id))
+                }
                 .overlay(alignment: .top) {
                     if let notice { Text(notice).font(Ink.font(11)).padding(8).background(Ink.crust).padding(.top, 50).onTapGesture { self.notice = nil } }
                 }
@@ -86,6 +97,15 @@ struct WorkspaceView: View {
             model.noteFeedbackAction(value ? "browser-open" : "browser-close")
         }
         .onChange(of: settings) { _, value in model.noteFeedbackAction(value ? "settings-open" : "settings-close") }
+        .task(id: model.libraryVersion) {
+            guard let snapshot = model.snapshot else { preparedBrowser = nil; return }
+            let version = model.libraryVersion
+            let rows = await Task.detached(priority: .userInitiated) {
+                Self.defaultBrowserRows(snapshot)
+            }.value
+            guard !Task.isCancelled else { return }
+            preparedBrowser = (version, rows)
+        }
         .onPreferenceChange(FeedbackTargetPreference.self) { feedbackTargets = $0 }
         .feedbackReporter(model: model, session: feedback, browsing: browsing, settings: settings, requested: $feedbackRequested, targets: feedbackTargets,
                           autoPresent: ProcessInfo.processInfo.arguments.contains("--feedback-ui-fixture"))
@@ -108,42 +128,49 @@ struct WorkspaceView: View {
             VStack(spacing: gap) {
                 HStack(spacing: 10) { deckInfo(0); deckInfo(1) }.frame(height: browsing && keyboardOpen ? 36 : infoHeight)
                 if !(browsing && keyboardOpen) { VStack(spacing: 3) { detailWave(0); detailWave(1) }.frame(height: waveHeight).fixedSize(horizontal: false, vertical: true).layoutPriority(1) }
-                ZStack(alignment: .bottom) {
-                    if !settings && !browsing { VStack(spacing: gap) {
-                        mixer.frame(maxHeight: .infinity)
-                        HStack(spacing: 6) { minimap(0); browseKey.frame(width: 84); minimap(1) }.frame(height: compact ? 36 : 44)
-                        HStack(alignment: .top, spacing: 14) { deckControls(0, compact: compact); deckControls(1, compact: compact) }.frame(height: deckHeight)
+                // The drawer slides over Perform, revealing it as the user pulls down.
+                VStack(spacing: gap) {
+                    mixer.frame(maxHeight: .infinity)
+                    HStack(spacing: 6) { minimap(0); browseKey.frame(width: 84); minimap(1) }.frame(height: compact ? 36 : 44)
+                    HStack(alignment: .top, spacing: 14) { deckControls(0, compact: compact); deckControls(1, compact: compact) }.frame(height: deckHeight)
+                }
+                .frame(height: browsing && keyboardOpen ? max(0, availableHeight - 36 - gap) : nil)
+                .allowsHitTesting(!browsing && !settings)
+                .accessibilityHidden(browsing || settings)
+                .overlay(alignment: .bottom) {
+                    ZStack(alignment: .bottom) {
+                        if browsing {
+                            VStack(spacing: 0) {
+                                if !keyboardOpen { Capsule().fill(Ink.muted.opacity(0.7)).frame(width: 40, height: 4).frame(maxWidth: .infinity).frame(height: 24).contentShape(Rectangle())
+                                    .overlay {
+                                        BrowserHandlePan(changed: { distance in
+                                            var transaction = Transaction(); transaction.disablesAnimations = true
+                                            withTransaction(transaction) { browserDrag = distance }
+                                        }, ended: { distance, velocity in
+                                            let close = shouldCloseBrowser(distance: distance, velocity: velocity)
+                                            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { browsing = !close; browserDrag = 0 }
+                                        }, diagnostic: { browserHandleDiagnostic = $0 })
+                                    }
+                                    .accessibilityValue(browserHandleDiagnostic)
+                                    .accessibilityIdentifier("browser-drag-handle")
+                                    .accessibilityLabel("Close browser drag handle") }
+                                if feedback.active { LiveFeedbackToolbar(session: feedback, model: model).frame(maxWidth: 300) }
+                                library
+                                HStack(spacing: 12) { transport(0, browser: true); transport(1, browser: true) }.frame(height: 44).padding(.horizontal, 6).background(Ink.panel)
+                            }.background(Ink.base).clipped().geometryGroup().offset(y: browserDrag).transition(.move(edge: .bottom))
+                                .accessibilityElement(children: .contain).accessibilityIdentifier("browser-drawer")
+                        }
+                        if settings {
+                            VStack(spacing: 0) {
+                                HStack { Text("SETTINGS").font(Ink.font(14, bold: true)); Spacer(); Button("CLOSE") { settings = false }.buttonStyle(PerformanceKeyStyle()).frame(width: 75, height: 38) }
+                                if feedback.active { LiveFeedbackToolbar(session: feedback, model: model).frame(maxWidth: 300) }
+                                SettingsView()
+                            }.background(Ink.base).transition(.move(edge: .bottom))
+                        }
                     }
-                    }
-                    if browsing {
-                        VStack(spacing: 0) {
-                            if !keyboardOpen { Capsule().fill(Ink.muted.opacity(0.7)).frame(width: 40, height: 4).frame(maxWidth: .infinity).frame(height: 24).contentShape(Rectangle())
-                                .overlay {
-                                    BrowserHandlePan(changed: { distance in
-                                        var transaction = Transaction(); transaction.disablesAnimations = true
-                                        withTransaction(transaction) { browserDrag = distance }
-                                    }, ended: { distance, velocity in
-                                        let close = shouldCloseBrowser(distance: distance, velocity: velocity)
-                                        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) { browsing = !close; browserDrag = 0 }
-                                    }, diagnostic: { browserHandleDiagnostic = $0 })
-                                }
-                                .accessibilityValue(browserHandleDiagnostic)
-                                .accessibilityIdentifier("browser-drag-handle")
-                                .accessibilityLabel("Close browser drag handle") }
-                            if feedback.active { LiveFeedbackToolbar(session: feedback, model: model).frame(maxWidth: 300) }
-                            library
-                            HStack(spacing: 12) { transport(0, browser: true); transport(1, browser: true) }.frame(height: 44).padding(.horizontal, 6).background(Ink.panel)
-                        }.background(Ink.base).compositingGroup().offset(y: browserDrag).transition(.move(edge: .bottom))
-                            .accessibilityElement(children: .contain).accessibilityIdentifier("browser-drawer")
-                    }
-                    if settings {
-                        VStack(spacing: 0) {
-                            HStack { Text("SETTINGS").font(Ink.font(14, bold: true)); Spacer(); Button("CLOSE") { settings = false }.buttonStyle(PerformanceKeyStyle()).frame(width: 75, height: 38) }
-                            if feedback.active { LiveFeedbackToolbar(session: feedback, model: model).frame(maxWidth: 300) }
-                            SettingsView()
-                        }.background(Ink.base).transition(.move(edge: .bottom))
-                    }
-                }.clipShape(Rectangle().inset(by: browsing || settings ? 0 : -1000))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                    .clipped()
+                }
             }.frame(height: availableHeight, alignment: .top).padding(.horizontal, 8).padding(.bottom, 24)
             .animation(.spring(response: 0.3, dampingFraction: 0.9), value: browsing)
             .onChange(of: browsing) { _, _ in browserDrag = 0 }
@@ -229,6 +256,16 @@ struct WorkspaceView: View {
         #endif
         .accessibilityIdentifier("browser-open").buttonStyle(PerformanceKeyStyle(color: Ink.warning, active: browsing)).feedbackTarget("Browse library")
     }
+    private var initialBrowserRows: [LibraryTrack] {
+        if let preparedBrowser, preparedBrowser.version == model.libraryVersion { return preparedBrowser.rows }
+        return []
+    }
+    private nonisolated static func defaultBrowserRows(_ snapshot: Snapshot) -> [LibraryTrack] {
+        var query = LibraryQuery()
+        query.sort = .dateAdded
+        query.descending = true
+        return Library(snapshot).query(query)
+    }
     private var library: some View {
         LibraryBrowser(onClose: { withAnimation { browsing = false } }, onDrawerPull: { distance in
             var transaction = Transaction(); transaction.disablesAnimations = true
@@ -240,38 +277,10 @@ struct WorkspaceView: View {
             let accepted = model.load(track, deck: model.loadTarget)
             if accepted { withAnimation { browsing = false } }
             return accepted
-        }, visibleDeckIndices: [0, 1]) // Both current portrait and landscape workspaces render A/B only.
+        }, visibleDeckIndices: [0, 1], initialRows: initialBrowserRows) // Both current portrait and landscape workspaces render A/B only.
     }
-    @ViewBuilder private var centerModePicker: some View {
-        if ProcessInfo.processInfo.arguments.contains("--plain-center-tabs") { plainCenterTabs }
-        else { nativeCenterModePicker }
-    }
-    private var plainCenterTabs: some View {
-HStack(spacing: 0) {
-                    ForEach(["FX", "FEEDBACK", "AUDIO", "SYNC"], id: \.self) { tab in
-                        Button {
-                            if tab == "FEEDBACK" { feedback.open() }
-                            else { feedback.contextual = tab == "AUDIO" ? "OUTPUT" : tab }
-                        } label: {
-                            Image(systemName: tab == "FX" ? "sparkles" : tab == "FEEDBACK" ? "bubble.left.and.text.bubble.right" : tab == "AUDIO" ? outputSymbol : "desktopcomputer").font(.system(size: 14)).frame(maxWidth: .infinity, minHeight: 44)
-                                .background((feedback.contextual == tab || (tab == "AUDIO" && feedback.contextual == "OUTPUT")) ? Ink.accent.opacity(0.15) : .clear)
-                                .overlay(alignment: .bottom) { Rectangle().fill((feedback.contextual == tab || (tab == "AUDIO" && feedback.contextual == "OUTPUT")) ? Ink.accent : Ink.edge).frame(height: 2) }
-                        }.buttonStyle(.plain).frame(height: 44).contentShape(Rectangle())
-                            .accessibilityLabel(tab == "FEEDBACK" ? "Feedback" : tab.capitalized).accessibilityIdentifier(tab == "FEEDBACK" ? "feedback-open" : "center-tab-" + tab.lowercased())
-                    }
-                }.foregroundStyle(Ink.accent)
-    }
-    @ViewBuilder private var nativeCenterModePicker: some View {
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            GlassEffectContainer(spacing: 3) { centerGlassButtons }
-        } else { plainCenterTabs }
-        #else
-        plainCenterTabs
-        #endif
-    }
-    private var centerGlassButtons: some View {
-        HStack(spacing: 3) {
+    private var centerModePicker: some View {
+        HStack(spacing: 0) {
             ForEach(["FX", "FEEDBACK", "AUDIO", "SYNC"], id: \.self) { tab in
                 let selected = feedback.contextual == tab || (tab == "AUDIO" && feedback.contextual == "OUTPUT")
                 Button {
@@ -280,14 +289,18 @@ HStack(spacing: 0) {
                 } label: {
                     Image(systemName: tab == "FX" ? "sparkles" : tab == "FEEDBACK" ? "bubble.left.and.text.bubble.right" : tab == "AUDIO" ? outputSymbol : "desktopcomputer")
                         .font(.system(size: 15)).frame(maxWidth: .infinity, minHeight: 44)
-                        .modifier(CenterSelectionGlass(selected: selected))
-                }.buttonStyle(.plain).contentShape(Capsule())
-                    .foregroundStyle(selected ? Color.white : Ink.text)
+                        .background(selected ? Ink.panel : Color.clear,
+                                    in: UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12))
+                        .overlay(alignment: .top) {
+                            if selected { Capsule().fill(Ink.accent).frame(width: 22, height: 3) }
+                        }
+                }.buttonStyle(.plain).contentShape(Rectangle())
+                    .foregroundStyle(selected ? Ink.accent : Ink.muted)
                     .accessibilityLabel(tab == "FEEDBACK" ? "Feedback" : tab.capitalized)
                     .accessibilityIdentifier(tab == "FEEDBACK" ? "feedback-open" : "center-tab-" + tab.lowercased())
                     .accessibilityAddTraits(selected ? .isSelected : [])
             }
-        }.padding(.vertical, 3)
+        }.frame(height: 44)
     }
     private var mixer: some View {
         HStack(spacing: 0) {
@@ -305,18 +318,23 @@ HStack(spacing: 0) {
                 }.frame(height: 44)
                 HStack(spacing: 0) {
                     Button { notice = "Session replay is not implemented on iOS yet" } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .buttonStyle(PerformanceKeyStyle(color: Ink.muted)).frame(width: 44).accessibilityLabel("Sessions")
+                        .modifier(MixerGlassButton()).accessibilityLabel("Sessions")
                     Button { withAnimation { browsing = false; settings.toggle() } } label: { Image(systemName: "gearshape") }
-                        .buttonStyle(PerformanceKeyStyle(color: Ink.muted)).frame(width: 44).accessibilityLabel("Settings").feedbackTarget("Settings")
+                        .modifier(MixerGlassButton()).accessibilityLabel("Settings").feedbackTarget("Settings")
                     Button { model.toggleRecording() } label: { Image(systemName: model.recording ? "stop.fill" : "record.circle") }
-                        .buttonStyle(PerformanceKeyStyle(color: model.recording ? Ink.danger : Ink.text, active: model.recording)).frame(width: 44)
+                        .modifier(MixerGlassButton(recording: model.recording))
                         .accessibilityLabel(model.recording ? "Stop master recording" : "Record master").feedbackTarget("Master recording")
                     Button { saved = true } label: { Image(systemName: "waveform.path") }
-                        .buttonStyle(PerformanceKeyStyle(color: Ink.muted)).frame(width: 44).accessibilityLabel("Saved recordings").accessibilityValue("\(model.recordings.count)")
+                        .modifier(MixerGlassButton()).accessibilityLabel("Saved recordings").accessibilityValue("\(model.recordings.count)")
                 }.frame(height: 44).accessibilityIdentifier("compact-session-recording-row")
                 Spacer(minLength: 0)
-                centerModePicker
-                contextPanel.frame(height: 80)
+                VStack(spacing: 0) {
+                    centerModePicker
+                    contextPanel.frame(height: 80).background(Ink.panel)
+                }
+                .background(Ink.crust, in: RoundedRectangle(cornerRadius: 12))
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Ink.edge, lineWidth: 1).allowsHitTesting(false))
                 if xf { PerformanceFader(value: Binding(get: { (model.crossfade + 1) / 2 }, set: { model.crossfade = $0 * 2 - 1; model.set(MDJCrossfade, 0, model.crossfade) }), color: Ink.accent, vertical: false, label: "Crossfader").frame(height: 40).feedbackTarget("Crossfader") }
             }.padding(.horizontal, 3)
             channel(1).frame(width: 42)
@@ -415,7 +433,7 @@ HStack(spacing: 0) {
                 PerformanceKnob(label: "DEPTH", color: Ink.muted, value: $fxDepth, range: -1...1, neutral: 0).feedbackTarget("Beat FX depth").frame(width: 34).onChange(of: fxDepth) { _, _ in updateFX() }
                 Button(fx ? "ON" : "OFF") { fx.toggle(); updateFX() }.buttonStyle(PerformanceKeyStyle(color: Ink.warning, active: fx)).frame(width: 44)
             }.frame(height: 40)
-        }.padding(3).background(Ink.warning.opacity(0.05)).overlay(RoundedRectangle(cornerRadius: 8).stroke(Ink.warning.opacity(0.4)))
+        }.padding(3)
     }
     private func updateFX() { model.noteFeedbackAction("beat-fx", value: fxDepth, slot: effect); model.noteFeedbackAction("beat-fx-enabled", value: fx ? 1 : 0, slot: fxTarget); model.noteFeedbackAction("beat-fx-beats", value: fxBeats[fxBeatIndex]); model.audio?.beatFX(effect: effect, target: fxTarget, on: fx, depth: fxDepth, beats: fxBeats[fxBeatIndex]) }
     private func value(_ index: Int, _ op: MDJOp, _ current: Double) -> Binding<Double> { Binding(get: { current }, set: { model.set(op, index, $0) }) }
@@ -437,17 +455,22 @@ private struct NativeRoutePicker: UIViewRepresentable {
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
-/// Real native material, never simulated blur. Legacy SDKs retain the plain strip.
-private struct CenterSelectionGlass: ViewModifier {
-    let selected: Bool
+private struct MixerGlassButton: ViewModifier {
+    var recording = false
     @ViewBuilder func body(content: Content) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.tint(selected ? Ink.accent.opacity(0.72) : nil).interactive(), in: Capsule())
-        } else { content }
+            content.buttonStyle(.glass).buttonBorderShape(.circle)
+                .controlSize(.large).tint(recording ? Ink.danger : nil)
+                .frame(width: 44, height: 44)
+        } else { fallback(content) }
         #else
-        content
+        fallback(content)
         #endif
+    }
+    private func fallback(_ content: Content) -> some View {
+        content.buttonStyle(PerformanceKeyStyle(color: recording ? Ink.danger : Ink.text, active: recording))
+            .frame(width: 44, height: 44)
     }
 }
 

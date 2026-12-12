@@ -59,7 +59,7 @@ uint64_t mdj_submit(MDJEngine e, MDJOp op, int d, double value, int slot) {
     static const Op ops[] = {Op::Play, Op::Pause, Op::CueDown, Op::CueUp, Op::HotCueDown, Op::HotCueUp,
         Op::HotCueSet, Op::HotCueClear, Op::Seek, Op::Fader, Op::Trim, Op::Crossfade, Op::Pitch, Op::Bend,
         Op::Pfl, Op::CueMix, Op::Eq, Op::BeatJump, Op::LoopToggle, Op::LoopResize, Op::LoopPreset,
-        Op::Quantize, Op::CueSetAt, Op::HotCueSetAt, Op::KeyLock, Op::HeardLatency};
+        Op::Quantize, Op::CueSetAt, Op::HotCueSetAt, Op::KeyLock, Op::HeardLatency, Op::SetSyncMembers};
     if (!valid(d) || !std::isfinite(value) || (int)op < 0 || (int)op >= (int)(sizeof(ops)/sizeof(*ops))) return 0;
     return E(e)->submit(ops[(int)op], d, value, 0, slot);
 }

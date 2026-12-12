@@ -11,7 +11,7 @@ typedef enum {
     MDJHotCueSet, MDJHotCueClear, MDJSeek, MDJFader, MDJTrim, MDJCrossfade,
     MDJPitch, MDJBend, MDJPfl, MDJCueMix, MDJEq, MDJBeatJump, MDJLoopToggle,
     MDJLoopResize, MDJLoopPreset, MDJQuantize, MDJCueSetAt, MDJHotCueSetAt,
-    MDJKeyLock, MDJHeardLatency
+    MDJKeyLock, MDJHeardLatency, MDJSetSyncMembers
 } MDJOp;
 typedef struct {
     int previewSlot;

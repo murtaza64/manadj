@@ -28,6 +28,8 @@ public struct TagCategory: Equatable, Sendable {
 }
 
 public struct HotCue: Equatable, Sendable {
+    /// Desktop snapshots use 1...8. Native pads and the palette use 0...7.
+    public var padIndex: Int? { (1...8).contains(slot) ? slot - 1 : nil }
     public let slot: Int
     public let time: Double
     public let label: String?

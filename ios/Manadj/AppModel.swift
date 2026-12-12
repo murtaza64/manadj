@@ -4,6 +4,47 @@ import CEngine
 import ManadjAudio
 import ManadjCore
 
+/// A/B share a session tempo. Only a load, join or fader move changes pitch.
+struct DeckTempoSync {
+    private(set) var members = 3
+    private(set) var locked = 0
+    private(set) var limited = 0
+    private var tempo: Double?
+    private var ratios = [1.0, 1.0]
+    func enabled(_ deck: Int) -> Bool { members & (1 << deck) != 0 }
+    mutating func toggle(_ deck: Int) {
+        members ^= 1 << deck
+        if members == 0 { tempo = nil }
+    }
+    mutating func update(_ states: [MDJDeck], fader: (deck: Int, pitch: Double)? = nil) -> [Int: Double] {
+        let ready = [0, 1].filter { enabled($0) && states[$0].ready && states[$0].bpm.isFinite && states[$0].bpm > 0 }
+        locked = 0
+        limited = 0
+        guard let first = ready.first(where: { states[$0].playing }) ?? ready.first else {
+            tempo = nil
+            return [:]
+        }
+        if let fader, ready.contains(fader.deck) {
+            tempo = states[fader.deck].bpm * (1 + fader.pitch / 100) / ratios[fader.deck]
+        }
+        let target = tempo ?? states[first].bpm * (1 + Double(states[first].pitch) / 100)
+        tempo = target
+        var pitches = [Int: Double]()
+        for deck in ready {
+            let base = states[deck].bpm
+            func pitch(_ ratio: Double) -> Double { (target * ratio / base - 1) * 100 }
+            if fader == nil {
+                ratios[deck] = [1.0, 2, 0.5].min { abs(pitch($0)) < abs(pitch($1)) } ?? 1
+            }
+            let requested = pitch(ratios[deck])
+            if abs(requested) <= 8.000001 { locked |= 1 << deck }
+            else { limited |= 1 << deck }
+            pitches[deck] = min(8, max(-8, requested))
+        }
+        return pitches
+    }
+}
+
 struct DeckViewState {
     var title = "No track loaded"
     var artist = "LOAD FROM LIBRARY OR FILES"
@@ -194,6 +235,28 @@ struct DeckViewState {
             status = snapshot.map { "\($0.tracks.count) tracks cached · offline ready" } ?? "Pair with your desktop to sync your library"
         } catch { self.error = "Offline cache: \(error.localizedDescription)" }
     }
+    private(set) var tempoSync = DeckTempoSync()
+    private var syncSuspended = false
+    func toggleTempoSync(_ deck: Int) {
+        guard !liveListening else { return }
+        tempoSync.toggle(deck)
+        applyTempo(decks, fader: nil)
+        noteFeedbackAction("tempo-sync", deck: deck)
+    }
+    private func applyTempo(_ snapshots: [DeckViewState], fader: (deck: Int, pitch: Double)?) {
+        let old = tempoSync
+        let pitches = tempoSync.update(snapshots.prefix(2).map(\.engine), fader: fader)
+        for (index, pitch) in pitches {
+            audio?.send(MDJPitch, deck: index, value: pitch)
+        }
+        if let fader, pitches[fader.deck] == nil {
+            audio?.send(MDJPitch, deck: fader.deck, value: fader.pitch)
+        }
+        if fader == nil || old.locked != tempoSync.locked || old.limited != tempoSync.limited {
+            objectWillChange.send()
+            audio?.send(MDJSetSyncMembers, value: Double(tempoSync.members), slot: tempoSync.locked)
+        }
+    }
     func poll() {
         guard let audio else { return }
         if liveListening && !liveWatchdogPaused && ProcessInfo.processInfo.systemUptime - liveReceived > 1 {
@@ -211,6 +274,15 @@ struct DeckViewState {
         }
         // Wave views read the engine on their own display clock. Publish the
         // slower control snapshot only when visible values actually changed.
+        if liveListening {
+            if !syncSuspended { audio.send(MDJSetSyncMembers); syncSuspended = true }
+        } else if syncSuspended || (0..<2).contains(where: { index in
+            let before = decks[index].engine, after = updated[index].engine
+            return before.load != after.load || before.ready != after.ready || before.bpm != after.bpm
+        }) {
+            syncSuspended = false
+            applyTempo(updated, fader: nil)
+        }
         applyEngineSnapshots(updated)
         if recording && audio.recordingState != 1 {
             recording = false
@@ -546,7 +618,9 @@ struct DeckViewState {
                 let grid = track.grid
                 audio.grid(deck, bpm: grid?.tempoChanges.first?.bpm ?? track.bpm ?? 0, anchor: grid?.anchorTime ?? 0)
                 if let cue = track.mainCue { audio.send(MDJCueSetAt, deck: deck, value: cue) }
-                for cue in track.hotCues where (0..<8).contains(cue.slot) { audio.send(MDJHotCueSetAt, deck: deck, value: cue.time, slot: cue.slot) }
+                for cue in track.hotCues {
+                    if let pad = cue.padIndex { audio.send(MDJHotCueSetAt, deck: deck, value: cue.time, slot: pad) }
+                }
                 decks[deck].title = track.title
                 decks[deck].artist = track.artist ?? "Unknown artist"
                 decks[deck].track = track
@@ -639,7 +713,11 @@ struct DeckViewState {
         noteFeedbackAction(operations.indices.contains(index) ? operations[index] : "mix-op-" + String(index), deck: deck, value: value, slot: slot)
         do {
             if op == MDJCueDown || op == MDJHotCueDown { try audio?.start() }
-            audio?.send(op, deck: deck, value: value, slot: slot)
+            if op == MDJPitch && tempoSync.enabled(deck) && !liveListening {
+                applyTempo(decks, fader: (deck, value))
+            } else {
+                audio?.send(op, deck: deck, value: value, slot: slot)
+            }
         } catch { self.error = error.localizedDescription }
     }
     func filter(_ deck: Int, position: Double) {

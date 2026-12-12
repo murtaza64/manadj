@@ -29,6 +29,63 @@ private struct PerformanceKeyBody: View {
 }
 
 /// Relative drag, not absolute tap-to-value. A new gesture starts from the current value.
+struct KnobDetent {
+    private var center: Double?
+    private var previous: Double
+    private var origin: Double?
+    private(set) var snapped = false
+    init(offset: Double) {
+        previous = abs(offset) < 0.001 ? 0 : offset
+        if previous == 0 { center = 0 }
+    }
+    mutating func move(points: Double, initialOffset: Double) -> Double {
+        snapped = false
+        if let center {
+            let distance = points - center
+            guard abs(distance) > 10 else { return 0 }
+            origin = center + (distance < 0 ? -10 : 10)
+            self.center = nil
+        }
+        let next = (points - (origin ?? (-initialOffset * 264))) / 264
+        if previous != 0 && previous * next <= 0 {
+            center = points
+            previous = 0
+            snapped = true
+        } else { previous = next }
+        return previous
+    }
+}
+
+struct KnobReadout: Identifiable {
+    let id: UUID
+    let anchor: Anchor<CGRect>
+    let content: AnyView
+}
+struct KnobReadouts: PreferenceKey {
+    static var defaultValue: [KnobReadout] { [] }
+    static func reduce(value: inout [KnobReadout], nextValue: () -> [KnobReadout]) { value += nextValue() }
+    static func positions(_ items: [KnobReadout], in proxy: GeometryProxy) -> [CGPoint] {
+        let held = items.map { proxy[$0.anchor] }
+        var placed = [CGRect]()
+        for rect in held {
+            let sides = [rect.maxX + 10, rect.minX - 126]
+            let xs = rect.midX < proxy.size.width / 2 ? sides : sides.reversed().map { $0 }
+            var candidates = [CGRect]()
+            for shift in [0, 140, -140, 280, -280] {
+                for x in xs {
+                    candidates.append(CGRect(x: max(4, min(proxy.size.width - 120, x)),
+                        y: max(4, min(proxy.size.height - 138, rect.midY - 67 + CGFloat(shift))), width: 116, height: 134))
+                }
+            }
+            let chosen = candidates.first { candidate in
+                !held.contains(where: { $0.intersects(candidate) }) && !placed.contains(where: { $0.intersects(candidate) })
+            }
+            placed.append(chosen ?? candidates[0])
+        }
+        return placed.map { CGPoint(x: $0.midX, y: $0.midY) }
+    }
+}
+
 struct PerformanceKnob: View {
     let label: String
     let color: Color
@@ -38,7 +95,9 @@ struct PerformanceKnob: View {
     var eqKillToggle = false
     @State private var start: Double?
     @State private var horizontal: Bool?
-    @State private var lastValue = 0.0
+    @State private var detent = KnobDetent(offset: 0)
+    @GestureState private var touching = false
+    @State private var popupID = UUID()
     @State private var localValue: Double?
     private var fraction: Double { ((localValue ?? value) - range.lowerBound) / (range.upperBound - range.lowerBound) }
     var body: some View {
@@ -46,15 +105,35 @@ struct PerformanceKnob: View {
             Canvas { context, size in draw(context: context, size: size) }
             Text(label).font(Ink.font(8, bold: true)).foregroundStyle(Ink.muted).frame(height: 10)
         }.contentShape(Rectangle())
-        .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
-            if start == nil { start = value; lastValue = value }
+        .anchorPreference(key: KnobReadouts.self, value: .bounds) { anchor in
+            guard touching else { return [] }
+            let reading = localValue ?? value
+            let display = range.lowerBound < 0 ? String(format: "%+.1f%%", reading * 100) : String(format: "%.1f%%", reading * 100)
+            let popup = VStack(spacing: 2) {
+                Text(label).font(Ink.font(13, bold: true))
+                Canvas { context, size in draw(context: context, size: size) }.frame(width: 88, height: 88)
+                Text(display).font(Ink.font(16, bold: true))
+            }.frame(width: 116, height: 134).foregroundStyle(Ink.text)
+                .background(Ink.panel, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(color, lineWidth: 1.5))
+                .shadow(color: color.opacity(0.4), radius: 6)
+            return [KnobReadout(id: popupID, anchor: anchor, content: AnyView(popup))]
+        }
+        .gesture(DragGesture(minimumDistance: 0).updating($touching) { _, active, _ in active = true }
+        .onChanged { drag in
+            let span = range.upperBound - range.lowerBound
+            if start == nil { start = value; detent = KnobDetent(offset: (value - neutral) / span) }
             if horizontal == nil && hypot(drag.translation.width, drag.translation.height) > 6 { horizontal = abs(drag.translation.width) > abs(drag.translation.height) }
-            guard let horizontal else { return }
-            let delta = Double(horizontal ? drag.translation.width : -drag.translation.height) / 264
-            var next = min(range.upperBound, max(range.lowerBound, (start ?? value) + delta * (range.upperBound - range.lowerBound)))
-            if (lastValue - neutral) * (next - neutral) < 0 { next = neutral; UISelectionFeedbackGenerator().selectionChanged() }
-            lastValue = next; localValue = next; value = next
-        }.onEnded { _ in start = nil; horizontal = nil; localValue = nil })
+            guard let horizontal, let start else { return }
+            let travel = Double(horizontal ? drag.translation.width : -drag.translation.height)
+            let offset = detent.move(points: travel, initialOffset: (start - neutral) / span)
+            if detent.snapped { UISelectionFeedbackGenerator().selectionChanged() }
+            let next = min(range.upperBound, max(range.lowerBound, neutral + offset * span))
+            if next != (localValue ?? value) { localValue = next; value = next }
+        })
+        .onChange(of: touching) { _, held in
+            if !held { start = nil; horizontal = nil; localValue = nil }
+        }
         .simultaneousGesture(TapGesture(count: 2).onEnded { value = eqKillToggle && value >= neutral / 2 ? range.lowerBound : neutral; UIImpactFeedbackGenerator(style: .medium).impactOccurred() })
         .accessibilityElement().accessibilityLabel(label + " control").accessibilityValue(String(format: "%.2f", value))
         .accessibilityAdjustableAction { direction in value = min(range.upperBound, max(range.lowerBound, value + (direction == .increment ? 0.01 : -0.01))) }

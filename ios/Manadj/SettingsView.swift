@@ -70,7 +70,7 @@ struct SettingsView: View {
                 Divider().overlay(Ink.edge)
                 SectionLabel(title: "IMPLEMENTATION STATUS")
                 Text("Native SwiftUI interface · AVFoundation audio output and file decoding · shared C++ DSP engine · Swift library and Follow ranking. This is implementation work, not a verified release.").font(Ink.font(12)).foregroundStyle(Ink.muted)
-                Text("Still missing: desktop write-back, saved imports browser, Session replay/timeline, sync groups/phase alignment, scratch gestures, stems, heard-latency calibration, full detail-waveform editing and four-channel output. Read the Android coverage map in ios/FEATURE_COVERAGE.md.").font(Ink.font(12)).foregroundStyle(Ink.warning)
+                Text("Still missing: desktop write-back, saved imports browser, Session replay/timeline, phase alignment when joining mid-play, scratch gestures, stems, heard-latency calibration, full detail-waveform editing and four-channel output. Read the Android coverage map in ios/FEATURE_COVERAGE.md.").font(Ink.font(12)).foregroundStyle(Ink.warning)
                 }
             }.padding(16)
         }.background(Ink.base)
@@ -94,18 +94,29 @@ import CEngine
 private final class DesktopBrowser: NSObject, ObservableObject, @preconcurrency NetServiceBrowserDelegate, @preconcurrency NetServiceDelegate {
     @Published var choices = [String: URL]()
     @Published var hint = "Finding desktops…"
-    private let browser = NetServiceBrowser()
+    private var browser = NetServiceBrowser()
+    private var timeout: Task<Void, Never>?
     private var services = [String: NetService]()
     func start() {
+        stop()
+        hint = "Searching…"
+        timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled, let self, self.hint == "Searching…" else { return }
+            self.hint = "No desktop"
+        }
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--performance-ui-fixture") { return }
         #endif
+        browser = NetServiceBrowser()
         browser.delegate = self
         browser.searchForServices(ofType: "_manadj._tcp.", inDomain: "local.")
     }
     func stop() {
+        timeout?.cancel()
+        browser.delegate = nil
         browser.stop()
-        for service in services.values { service.stop() }
+        for service in services.values { service.delegate = nil; service.stop() }
         services.removeAll()
         choices.removeAll()
     }
@@ -122,11 +133,9 @@ private final class DesktopBrowser: NSObject, ObservableObject, @preconcurrency 
         hint = "Check LAN access"
     }
     func netServiceDidResolveAddress(_ sender: NetService) {
-        guard services[sender.name] === sender, let name = sender.hostName?.lowercased(),
-              name.hasSuffix(".local."), (1...65535).contains(sender.port) else { return }
-        var components = URLComponents()
-        components.scheme = "http"; components.host = String(name.dropLast()); components.port = sender.port
-        if let url = components.url { choices[sender.name] = url }
+        guard services[sender.name] === sender, let name = sender.hostName,
+              let url = LANPairing.localURL(name, port: sender.port) else { return }
+        choices[sender.name] = url
     }
     func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) {
         hint = "Retry discovery"
@@ -136,7 +145,9 @@ private final class DesktopBrowser: NSObject, ObservableObject, @preconcurrency 
 struct LANPairing: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var browser = DesktopBrowser()
-    @State private var selection = ""
+    @State private var selection: URL?
+    @State private var hostname = ""
+    @State private var enterHost = false
     @State private var code = ""
     @State private var changing = false
     @State private var help = false
@@ -147,9 +158,36 @@ struct LANPairing: View {
         guard raw.utf8.count == 10, raw.allSatisfy({ "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".contains($0) }) else { return nil }
         return String(raw.prefix(5)) + "-" + String(raw.suffix(5))
     }
-    private var chosen: String {
-        if !selection.isEmpty { return selection }
-        return browser.choices.count == 1 ? browser.choices.keys.first ?? "" : ""
+    static func localURL(_ input: String, port: Int = 48127) -> URL? {
+        var host = input.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if host.hasSuffix(".") { host.removeLast() }
+        if host.hasSuffix(".local") { host.removeLast(6) }
+        guard (1...65535).contains(port), (1...63).contains(host.utf8.count),
+              host.first != "-", host.last != "-",
+              host.utf8.allSatisfy({ (97...122).contains($0) || (48...57).contains($0) || $0 == 45 }) else { return nil }
+        return URL(string: "http://\(host).local:\(port)")
+    }
+    static func typedURL(_ input: String) -> URL? {
+        let parts = input.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count == 1 { return localURL(input) }
+        guard parts.count == 2, let port = Int(parts[1]) else { return nil }
+        return localURL(String(parts[0]), port: port)
+    }
+    private func displayName(_ url: URL) -> String {
+        guard let host = url.host, Self.localURL(host) != nil else { return "Paired desktop" }
+        if let port = url.port, port != 48127 { return "\(host):\(port)" }
+        return host
+    }
+    private var chosen: URL? {
+        selection ?? (browser.choices.count == 1 ? browser.choices.values.first : nil)
+    }
+    private var search: some View {
+        Button("Search") {
+            selection = nil
+            code = ""
+            if changing || model.syncConnection == nil { browser.start() }
+            else { changing = true }
+        }.buttonStyle(.bordered).controlSize(.small).fixedSize().accessibilityIdentifier("lan-search")
     }
     private var progress: String {
         guard let p = model.syncProgress else { return "Connecting…" }
@@ -161,10 +199,12 @@ struct LANPairing: View {
             if model.busy {
                 HStack { ProgressView().controlSize(.small); Text(progress) }.frame(height: 30)
                 Button("CANCEL") { model.cancelWork() }.buttonStyle(PerformanceKeyStyle(color: Ink.warning)).frame(height: 44)
-            } else if let host = model.syncConnection?.baseURL.host, !changing {
+            } else if let desktop = model.syncConnection?.baseURL, !changing {
                 HStack(spacing: 5) {
                     Image(systemName: "desktopcomputer").foregroundStyle(Ink.play)
-                    Text(host.replacingOccurrences(of: "-manadj.local", with: "")).truncationMode(.middle)
+                    Text(displayName(desktop)).truncationMode(.middle)
+                        .frame(maxWidth: .infinity)
+                    search
                 }.frame(height: 30)
                 HStack(spacing: 3) {
                     Button("SYNC") { model.sync() }.buttonStyle(PerformanceKeyStyle(color: Ink.play))
@@ -179,19 +219,21 @@ struct LANPairing: View {
                 HStack(spacing: 4) {
                     Menu {
                         ForEach(browser.choices.keys.sorted(), id: \.self) { name in
-                            Button(name) { selection = name; code = "" }
+                            if let url = browser.choices[name] {
+                                Button(displayName(url)) { selection = url; code = "" }
+                            }
                         }
-                        Button("Search again") { selection = ""; code = ""; browser.stop(); browser.start() }
-                        if changing { Button("Keep current desktop") { changing = false } }
+                        Button("Enter hostname…") { enterHost = true }
+                        Button("Pairing help") { help = true }
+                        if changing { Button("Keep current desktop") { changing = false; selection = nil; code = "" } }
                     } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "desktopcomputer")
-                            Text(chosen.isEmpty ? (browser.choices.isEmpty ? browser.hint : "Select desktop") : chosen.replacingOccurrences(of: "manaDJ on ", with: "")).truncationMode(.middle)
+                        HStack(spacing: 3) {
+                            Text(chosen.map(displayName) ?? (browser.choices.isEmpty ? browser.hint : "Select desktop")).truncationMode(.middle)
                             Image(systemName: "chevron.down").font(.system(size: 9))
                         }.frame(maxWidth: .infinity)
-                    }.accessibilityIdentifier("desktop-chooser")
-                    Button { help = true } label: { Image(systemName: "questionmark.circle").frame(width: 32, height: 30) }
-                        .accessibilityLabel("Pairing help")
+                    }.accessibilityLabel(chosen.map(displayName) ?? "Select desktop")
+                        .accessibilityIdentifier("desktop-chooser")
+                    search
                 }.frame(height: 30)
                 .onAppear { browser.start() }.onDisappear { browser.stop() }
                 HStack(spacing: 3) {
@@ -200,17 +242,41 @@ struct LANPairing: View {
                         .accessibilityLabel("LAN pairing code").padding(.leading, 5)
                         .frame(maxWidth: .infinity, minHeight: 44).background(Ink.crust, in: RoundedRectangle(cornerRadius: 8))
                     Button("PAIR") {
-                        guard let url = browser.choices[chosen] else { return }
+                        guard let url = chosen else { return }
                         model.pair(desktop: url, code: code)
                         code = ""; changing = false
-                    }.buttonStyle(PerformanceKeyStyle(active: Self.normalized(code) != nil && browser.choices[chosen] != nil))
-                        .frame(width: 54, height: 44).disabled(Self.normalized(code) == nil || browser.choices[chosen] == nil)
+                    }.buttonStyle(PerformanceKeyStyle(active: Self.normalized(code) != nil && chosen != nil))
+                        .frame(width: 54, height: 44).disabled(Self.normalized(code) == nil || chosen == nil)
                         .accessibilityIdentifier("lan-pair")
                 }.frame(height: 44)
             }
         }.font(Ink.font(12, bold: true)).lineLimit(1).minimumScaleFactor(0.75)
         .padding(2).frame(maxWidth: .infinity).frame(height: 80)
         .background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
+        .onChange(of: chosen) { previous, next in if previous != nil && previous != next { code = "" } }
+        .sheet(isPresented: $enterHost) {
+            NavigationStack {
+                Form {
+                    Section {
+                        TextField("computer.local", text: $hostname)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
+                            .accessibilityIdentifier("local-hostname")
+                    } footer: {
+                        Text("Enter your Mac’s local hostname, plus :port if needed, on trusted Wi-Fi. Check Local Network access for manaDJ. Some VPNs block local connections.")
+                    }
+                    Button("Use hostname") {
+                        guard let url = Self.typedURL(hostname) else { return }
+                        selection = url
+                        code = ""
+                        enterHost = false
+                    }.disabled(Self.typedURL(hostname) == nil)
+                }
+                .navigationTitle("Desktop hostname").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { enterHost = false } }
+                }
+            }.presentationDetents([.medium, .large])
+        }
         .alert(model.pairedOrigin != nil && !changing ? "Desktop sync" : "Pair on Wi-Fi", isPresented: $help) {
             Button("OK", role: .cancel) {}
         } message: {
