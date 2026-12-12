@@ -2,6 +2,15 @@
 
 Feature slug: `onboarding`. Decided 2026-10-06 (grill with Murtaza).
 
+## Windows first run and phone sync
+
+When installation discovery fails, check the collection configured in
+Rekordbox’s roaming settings. If that drive is offline, prompt for reconnection.
+After import, point to Settings → Library → Phone sync and explain address
+entry and code approval for iPhone alongside Android discovery.
+
+Port: never (desktop hosts the collection and pairing prompt, Android already consumes the LAN API).
+
 ## Problem Statement
 
 A new user arrives with years of curation in Rekordbox. Today the only

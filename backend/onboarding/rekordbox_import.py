@@ -15,6 +15,7 @@ backend/onboarding/tasks.py; HTTP in backend/routers/onboarding.py.
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import subprocess
@@ -75,6 +76,27 @@ def detect_rekordbox_library() -> Path | None:
                 return Path(db_path).parent
     except Exception as e:  # noqa: BLE001 — detection must never raise
         logger.warning("onboarding: pyrekordbox config discovery failed: %s", e)
+    # pyrekordbox also probes the program installation, which can be
+    # missing or installed elsewhere even when the collection is here.
+    if appdata := os.getenv("APPDATA"):
+        pioneer = Path(appdata) / "Pioneer"
+        settings = pioneer / "rekordbox6"
+        if (settings / "rekordbox3.settings").is_file():
+            try:
+                from pyrekordbox.config import read_rekordbox_settings
+
+                directory = read_rekordbox_settings(settings).get("masterDbDirectory")
+            except Exception as exc:
+                logger.warning("Could not read Rekordbox settings: %s", exc)
+            else:
+                if isinstance(directory, str) and directory:
+                    path = Path(directory)
+                    # A disconnected external collection takes precedence
+                    # over any stale database at the default location.
+                    return path if path.is_absolute() and (path / "master.db").is_file() else None
+        default = pioneer / "rekordbox"
+        if (default / "master.db").is_file():
+            return default
     return None
 
 

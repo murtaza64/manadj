@@ -62,6 +62,23 @@ jobs:
           path: build/release/out/*.exe
           compression-level: 0
           retention-days: 14
+      - name: Verify per-user installation and bundled phone and import dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $setup = Get-ChildItem build/release/out/*.exe | Select-Object -First 1
+          $install = Join-Path $env:RUNNER_TEMP 'manaDJ test install'
+          $result = Start-Process -FilePath $setup.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$install`"" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Installer failed: $($result.ExitCode)" }
+          if (!(Test-Path "$install/manaDJ.exe")) { throw "Missing installed application" }
+          Set-Location "$install/resources/backend"
+          & "$install/resources/python/python.exe" -B -c "from sqlcipher3 import dbapi2; import pyrekordbox, zeroconf, backend.device_listener, backend.onboarding.rekordbox_import; print('Installed imports OK')"
+      - name: Test first run, encrypted collection, pairing and LAN audio
+        run: |
+          export PATH="$PWD/build/release/win/ffmpeg:$PATH"
+          uv run --no-sync pytest -q tests/test_onboarding*.py tests/test_device_listener.py tests/test_device_sync.py tests/lan_fixture/test_serve.py
+          cd frontend
+          ./node_modules/.bin/vitest run src/onboarding src/setup src/settings
       - name: attach to release
         run: |
           tag="v${{ steps.v.outputs.version }}"

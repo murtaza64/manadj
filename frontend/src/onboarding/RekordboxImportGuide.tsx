@@ -183,7 +183,7 @@ export function RekordboxImportGuide({ onDone, onSkip, onBackground, pollMs = 10
           <div className="onboarding-notice">
             <strong>No Rekordbox library was found on this computer.</strong>
             <p>Don’t use Rekordbox? Skip this step and add a music folder next.</p>
-            <p>If you do, open Rekordbox once with your collection, then choose Look again.</p>
+            <p>Connect your music drive, open your collection in Rekordbox, then close Rekordbox and choose Look again.</p>
           </div>
           <div className="onboarding-actions">
             <button className="btn" onClick={retry}>
@@ -203,7 +203,7 @@ export function RekordboxImportGuide({ onDone, onSkip, onBackground, pollMs = 10
       {step.kind === 'options' && (
         <>
           <p className="onboarding-muted">
-            Your music files stay where they are. Rekordbox stays untouched, and can remain open.
+            Your music files stay where they are. manaDJ reads a copy of your Rekordbox library. Keep your music drive connected.
           </p>
           <PreviewCounts preview={step.preview} />
           <label className="onboarding-option">
@@ -250,6 +250,9 @@ export function RekordboxImportGuide({ onDone, onSkip, onBackground, pollMs = 10
       {step.kind === 'summary' && (
         <>
           <ImportSummaryView summary={step.summary} />
+          <p className="onboarding-muted">
+            Want these tracks on your phone? After setup, open Settings → Phone sync on this computer.
+          </p>
           <div className="onboarding-actions">
             <button className="btn btn-primary" onClick={onDone}>
               Continue
