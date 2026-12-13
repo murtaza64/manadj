@@ -1,12 +1,12 @@
 import Foundation
 
-/// Disabled host integration building block. One caller supplies ordered applied
+/// Journal persistence for an applied event stream. One caller supplies ordered applied
 /// segments, exact identities and explicit interruption/gap signals. No timers,
 /// engine enabling, network, or lifecycle assumptions are hidden here.
 public actor SessionCaptureRuntime {
     private let journal: SessionEventJournal
     private let libraryIdentity: String
-    private var mapper = AppliedSessionRecorder()
+    private var mapper: AppliedSessionRecorder
     private var sequence = 1
     private var pending: [[String: Any]] = []
     private var pendingBytes = 0
@@ -15,7 +15,8 @@ public actor SessionCaptureRuntime {
     private var failed = false
     private var busy = false
 
-    public init(journal: SessionEventJournal, libraryIdentity: String) {
+    public init(journal: SessionEventJournal, libraryIdentity: String, local: Bool = false) {
+        mapper = AppliedSessionRecorder(local: local)
         self.journal = journal; self.libraryIdentity = libraryIdentity
     }
 

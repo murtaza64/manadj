@@ -25,6 +25,23 @@ extension AppModel {
         } catch { self.error = error.localizedDescription }
     }
 
+    static func fixtureMix(_ root: URL) throws -> [MixEvent] {
+        let store = try LibraryStore(root: root.appendingPathComponent("library"))
+        let text = try String(contentsOf: store.root.appendingPathComponent("snapshot.json"), encoding: .utf8)
+        let tracks = try SnapshotJson.parse(text).tracks
+        func load(_ index: Int) throws -> MixEvent {
+            let track = tracks[index]
+            guard let path = store.audioFile(track)?.path else { throw SyncError("Missing synthetic file") }
+            return MixEvent(t: 0, kind: "load", channel: MixEvent.labels[index], trackId: track.id,
+                            title: track.title, file: String(path.dropFirst(root.path.count + 1)))
+        }
+        return try [load(0), load(1),
+            MixEvent(t: 0, kind: "transport", channel: "A", action: "play", playhead: 0),
+            MixEvent(t: 4, kind: "transport", channel: "B", action: "play", playhead: 2),
+            MixEvent(t: 6, kind: "control", channel: "A", control: "eqLow", value: 0.1),
+            MixEvent(t: 9, kind: "control", channel: "A", control: "fader", value: 0),
+            MixEvent(t: 14, kind: "transport", channel: "B", action: "pause", playhead: 12)]
+    }
     static func makePerformanceUIFixture() -> URL? {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("performance-ui-" + UUID().uuidString)
         do {

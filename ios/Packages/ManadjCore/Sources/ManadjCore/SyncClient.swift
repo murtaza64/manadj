@@ -68,6 +68,21 @@ public final class SyncClient: Sendable {
         guard data.count <= 64 * 1024 else { throw SyncError("Live state exceeds size limit") }
         return try LiveEnvelope.parse(data)
     }
+    public func sessionHistory(id: String? = nil) async throws -> Data {
+        var path = "/sessions"
+        if let id {
+            guard !id.isEmpty, id.utf8.count <= 128, id.utf8.allSatisfy({
+                (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+            }) else { throw SyncError("Invalid session identifier") }
+            path += "/" + id
+        }
+        let (url, response) = try await session.download(for: connection.request(path: path))
+        try check(response)
+        guard let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 32 * 1024 * 1024 else {
+            throw SyncError("This session is too large for iPhone replay.")
+        }
+        return try Data(contentsOf: url)
+    }
     public func snapshotText() async throws -> String {
         let (data, response) = try await session.data(for: connection.request(path: "/snapshot"))
         try check(response)

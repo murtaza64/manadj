@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import UIKit
 import CEngine
 import ManadjAudio
@@ -89,6 +90,24 @@ struct DeckViewState {
     @Published var loadTarget = 0
     @Published var crossfade = 0.0
     @Published var quantize = false
+    @Published var heardTiming = false
+    @Published private(set) var customDelay: Double?
+    private var delayKey: String? {
+        AVAudioSession.sharedInstance().currentRoute.outputs.first.map { "heard.ms." + $0.uid }
+    }
+    var delayMS: Double { customDelay ?? ((audio?.reportedLatency ?? 0) * 1000).rounded() }
+    func calibrate(_ ms: Double?) {
+        if let key = delayKey { UserDefaults.standard.set(ms, forKey: key) }
+        applyTiming()
+    }
+    func applyTiming() {
+        customDelay = delayKey.flatMap { UserDefaults.standard.object(forKey: $0) as? Double }
+        audio?.latencyOverride = customDelay.map { $0 / 1000 }
+        guard !liveListening else { return }
+        audio?.send(MDJHeardLatency, value: delayMS / 1000)
+        let mode: Double = heardTiming ? (quantize ? 2 : 3) : (quantize ? 1 : 0)
+        set(MDJQuantize, 0, mode)
+    }
     @Published var waveTouchLock = false
     @Published var waveSeconds = 12.0
     @Published var splitOutput = false
@@ -101,7 +120,7 @@ struct DeckViewState {
     private var deckLoads: [Task<Void, Never>?] = Array(repeating: nil, count: 4)
     private var deckLoadIDs: [UUID] = (0..<4).map { _ in UUID() }
     private var clock: Task<Void, Never>?
-    @Published var liveListening = false
+    @Published var liveListening = false { didSet { if oldValue && !liveListening { audio?.splitHistory() } } }
     @Published var liveStatus = "Local live prototype"
     @Published var liveRoundTrip = 0.0
     @Published var liveDrift = 0.0
@@ -156,7 +175,19 @@ struct DeckViewState {
         }
     }
 
-    private let root: URL
+    let root: URL
+    lazy var sessionArchive = SessionArchive(root: root)
+    @Published private(set) var historyJournal: SessionEventJournal?
+    @Published var historyError: String?
+    func startHistory() {
+        guard historyJournal == nil, let audio else { return }
+        do {
+            let journal = try SessionEventJournal(file: root.appendingPathComponent("history/index.json"))
+            audio.onCaptureFailure = { [weak self] reason in self?.historyError = reason }
+            try audio.enableLocalHistory(root: root, journal: journal)
+            historyJournal = journal
+        } catch { historyError = error.localizedDescription }
+    }
     private let deviceId: String
 
     init(storageRoot: URL? = nil) {
@@ -179,6 +210,10 @@ struct DeckViewState {
         if existing == nil { UserDefaults.standard.set(deviceId, forKey: "device.id") }
         do { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) } catch { self.error = error.localizedDescription }
         do { audio = try NativeAudio() } catch { audio = nil; self.error = error.localizedDescription }
+        applyTiming()
+        if storageRoot == nil && !ProcessInfo.processInfo.arguments.contains(where: { $0.hasPrefix("--") && $0.contains("fixture") }) {
+            startHistory()
+        }
         audio?.onInterruption = { [weak self] message in
             self?.stopLocalLive()
             self?.status = message
@@ -195,6 +230,16 @@ struct DeckViewState {
             await openCache()
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--local-live-ui-fixture") { await installLocalLiveUIFixture() }
+            if ProcessInfo.processInfo.arguments.contains("--history-ui-fixture") && ProcessInfo.processInfo.arguments.contains("--performance-ui-fixture") {
+                do {
+                    let journal = try SessionEventJournal(file: root.appendingPathComponent("history/index.json"))
+                    let id = UUID()
+                    let moves = try Self.fixtureMix(root)
+                    try await journal.open(uuid: id, libraryIdentity: "fixture", startedAt: Date().addingTimeInterval(-15), context: JSONEncoder().encode(moves))
+                    try await journal.close(uuid: id, endedAt: Date())
+                    historyJournal = journal
+                } catch { historyError = error.localizedDescription }
+            }
             #endif
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--performance-ui-fixture") { await installPerformanceFixture() }
@@ -347,6 +392,7 @@ struct DeckViewState {
         guard !liveListening, !recording, !busy, !decks.contains(where: { $0.loading }), let connection, let repository, audio != nil else {
             error = "Pair first and finish other work/recording before listening."; return
         }
+        audio?.splitHistory(suspended: true)
         liveListening = true; liveStatus = "Connecting · phone decks paused"
         liveReceived = 0; liveWatchdogPaused = false; liveStream = ""; liveSequence = -1
         for index in 0..<4 { audio?.send(MDJPause, deck: index); audio?.send(MDJSeek, deck: index, value: audio?.state(index).position ?? 0); audio?.send(MDJPfl, deck: index, value: 0) }
@@ -445,6 +491,7 @@ struct DeckViewState {
         liveTask?.cancel(); liveTask = nil
         pauseLocalLive("Stopped · phone decks paused")
         liveListening = false
+        applyTiming()
     }
     private func applyLocalLive(_ anchor: LiveAnchor, age: Double, rtt: Double, received: Double,
                                 repository: LibraryRepository, connection: DesktopConnection) async throws {
@@ -462,7 +509,7 @@ struct DeckViewState {
                 liveStatus = "Preparing deck \(Ink.deckName(index)) audio · silent until ready"
                 let file = try await repository.audio(track, connection: connection)
                 try Task.checkCancellation()
-                let duration = try await audio.load(file, deck: index, libraryTrackID: track.id)
+                let duration = try await audio.load(file, deck: index, libraryTrackID: track.id, title: track.title)
                 try Task.checkCancellation()
                 decks[index].track = track; decks[index].title = track.title
                 decks[index].artist = track.artist ?? ""; decks[index].duration = duration
@@ -615,7 +662,7 @@ struct DeckViewState {
                 let url = try await repository.audio(track, connection: connection)
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
-                let duration = try await audio.load(url, deck: deck, libraryTrackID: track.id)
+                let duration = try await audio.load(url, deck: deck, libraryTrackID: track.id, title: track.title)
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
                 let grid = track.grid
@@ -681,7 +728,7 @@ struct DeckViewState {
                 }.value
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
-                let duration = try await audio.load(copied, deck: deck)
+                let duration = try await audio.load(copied, deck: deck, title: title)
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
                 decks[deck].title = title ?? url.deletingPathExtension().lastPathComponent
@@ -706,8 +753,10 @@ struct DeckViewState {
         error = failure.localizedDescription
     }
     func play(_ deck: Int) {
-        noteFeedbackAction(decks[deck].engine.playing ? "pause" : "play", deck: deck)
-        do { try audio?.start(); audio?.send(decks[deck].engine.playing ? MDJPause : MDJPlay, deck: deck) }
+        guard let audio else { return }
+        let wasPlaying = audio.state(deck).playing
+        noteFeedbackAction(wasPlaying ? "pause" : "play", deck: deck)
+        do { try audio.start(); audio.send(wasPlaying ? MDJPause : MDJPlay, deck: deck) }
         catch { self.error = error.localizedDescription }
     }
     func set(_ op: MDJOp, _ deck: Int, _ value: Double, slot: Int = 0) {

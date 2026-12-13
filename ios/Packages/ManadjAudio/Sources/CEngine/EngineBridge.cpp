@@ -69,6 +69,24 @@ uint64_t mdj_grid(MDJEngine e, int d, double bpm, double anchor) {
 }
 uint64_t mdj_filter(MDJEngine e, int d, double p) { return valid(d) ? E(e)->submitFilter(d, p) : 0; }
 uint64_t mdj_fx(MDJEngine e, int effect, int target, bool on, double depth, double beats) { return E(e)->submitBeatFx(effect, target, on, depth, beats, 0); }
+uint64_t mdj_replay_op(MDJEngine e, uint64_t frame, MDJOp op, int d, double value, int slot) {
+    Engine::ScheduleScope scope(frame);
+    return mdj_submit(e, op, d, value, slot);
+}
+uint64_t mdj_replay_region(MDJEngine e, uint64_t frame, int d, double start, double end, double position) {
+    if (!valid(d) || !std::isfinite(start) || !std::isfinite(end) || !std::isfinite(position)) return 0;
+    Engine::ScheduleScope scope(frame);
+    const double aux[] = {end, position, 0, 0, 0};
+    return E(e)->submit(Op::LoopSet, d, start, 0, 0, aux);
+}
+uint64_t mdj_replay_filter(MDJEngine e, uint64_t frame, int d, double value) {
+    Engine::ScheduleScope scope(frame);
+    return mdj_filter(e, d, value);
+}
+uint64_t mdj_replay_fx(MDJEngine e, uint64_t frame, int effect, int target, bool on, double depth, double beats) {
+    Engine::ScheduleScope scope(frame);
+    return mdj_fx(e, effect, target, on, depth, beats);
+}
 void mdj_routing(MDJEngine e, bool split) { E(e)->setRouting(split ? Routing::SplitMono : Routing::Stereo); }
 MDJDeck mdj_deck(MDJEngine e, int i) {
     MDJDeck s{}; if (!valid(i)) return s;

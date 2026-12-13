@@ -5,6 +5,8 @@ import Foundation
 public struct AppliedSessionDeck: Equatable, Sendable {
     public var load: UInt64 = 0
     public var trackID: Int?
+    public var localFile: String?
+    public var title: String?
     public var position = 0.0
     public var startPosition = 0.0
     public var bpm: Double?
@@ -32,6 +34,7 @@ public struct AppliedSessionSegment: Equatable, Sendable {
     public var sampleRate: Int
     public var crossfade: Double
     public var fxActive = false
+    public var localFX: [Double]?
     public var decks: [AppliedSessionDeck]
     public init(startFrame: UInt64, endFrame: UInt64, sampleRate: Int, crossfade: Double, decks: [AppliedSessionDeck]) {
         self.startFrame = startFrame; self.endFrame = endFrame; self.sampleRate = sampleRate
@@ -65,12 +68,13 @@ public struct AppliedSessionRecorder: Sendable {
     private var nextSequence = 1
     private var stopped = false
     private var tickFrame: UInt64?
-    public init() {}
+    private let local: Bool
+    public init(local: Bool = false) { self.local = local }
 
     public mutating func observe(_ segment: AppliedSessionSegment, wallTime: Date) throws -> [SessionRecorderAction] {
         guard !stopped else { throw AppliedRecorderError.stopped }
         stopped = true // Any invalid/unsupported segment fails closed until reconciliation.
-        guard segment.sampleRate > 0, segment.startFrame < segment.endFrame, segment.decks.count == 4, !segment.fxActive,
+        guard segment.sampleRate > 0, segment.startFrame < segment.endFrame, segment.decks.count == 4, !segment.fxActive || (local && segment.localFX != nil),
               wallTime.timeIntervalSince1970.isFinite, segment.crossfade.isFinite, (-1...1).contains(segment.crossfade) else { throw AppliedRecorderError.invalidSegment }
         if let previous {
             guard segment.startFrame == previous.endFrame, segment.sampleRate == previous.sampleRate else {
@@ -84,11 +88,24 @@ public struct AppliedSessionRecorder: Sendable {
                   !deck.preview, !deck.scratching else { throw AppliedRecorderError.invalidSegment }
             if deck.load != 0 && deck.trackID == nil { throw AppliedRecorderError.unresolvedTrack }
         }
+        // Local sessions start with the full applied state at first master sound.
+        // No idle pre-roll is retained while the player is sitting open.
+        if local && session == nil {
+            guard segment.decks.enumerated().contains(where: { i, d in
+                let xf = min(1, 1 + (i % 2 == 0 ? -1 : 1) * segment.crossfade)
+                return d.trackID != nil && d.ready && d.playing && d.launchFrame == 0
+                    && d.eq.contains { $0 > 0.05 } && abs(d.filter) < 0.97 && d.trim > 0
+                    && xf * d.fader * d.fader * pow(10, (-6 + (d.trim - 0.5) * 24) / 20) >= 0.05
+            }) else { stopped = false; return [] }
+        }
         if baseFrame == nil { baseFrame = segment.startFrame; wallBase = wallTime }
         let t = Double(segment.startFrame - baseFrame!) / Double(segment.sampleRate)
         let endT = Double(segment.endFrame - baseFrame!) / Double(segment.sampleRate)
         var events: [[String: Any]] = []
         func emit(_ event: [String: Any]) { events.append(event) }
+        if let fx = segment.localFX, fx != previous?.localFX {
+            emit(["kind": "localFX", "t": t, "fx": fx])
+        }
         if previous == nil || previous!.crossfade != segment.crossfade {
             emit(["t": t, "kind": "control", "channel": NSNull(), "control": "crossfader", "value": segment.crossfade])
             if previous == nil { emit(["t": t, "kind": "control", "channel": NSNull(), "control": "crossfaderEnabled", "value": 1]) }
@@ -109,7 +126,9 @@ public struct AppliedSessionRecorder: Sendable {
             }
             let changedLoad = old == nil || old!.load != deck.load || old!.trackID != deck.trackID
             if changedLoad {
-                emit(["t": t, "kind": "load", "channel": channel, "trackId": deck.trackID as Any? ?? NSNull(), "bpm": deck.bpm as Any? ?? NSNull()])
+                var load: [String: Any] = ["t": t, "kind": "load", "channel": channel, "trackId": deck.trackID as Any? ?? NSNull(), "bpm": deck.bpm as Any? ?? NSNull()]
+                if local { load["file"] = deck.localFile; load["title"] = deck.title }
+                emit(load)
             }
             if changedLoad || old!.pitch != deck.pitch { emit(["t": t, "kind": "pitch", "channel": channel, "value": deck.pitch]) }
             if changedLoad || old!.bend != deck.bend { emit(["t": t, "kind": "bend", "channel": channel, "value": deck.bend]) }
@@ -130,7 +149,7 @@ public struct AppliedSessionRecorder: Sendable {
             emit(["t": endT, "kind": "tick", "playheads": Dictionary(uniqueKeysWithValues: (0..<4).map { (["A", "B", "C", "D"][$0], segment.decks[$0].position) })])
             tickFrame = segment.endFrame
         }
-        let data = try JSONSerialization.data(withJSONObject: events, options: [.sortedKeys])
+        let data = events.isEmpty ? Data() : try JSONSerialization.data(withJSONObject: events, options: [.sortedKeys])
         let audible = segment.decks.enumerated().contains { index, deck in
             let xf = index % 2 == 0 ? min(1, 1 - segment.crossfade) : min(1, 1 + segment.crossfade)
             return deck.trackID != nil && deck.ready && deck.playing && deck.launchFrame == 0 && deck.fader > 0 && deck.trim > 0 && deck.eq.contains(where: { $0 > 0 }) && deck.stems.contains(where: { $0 > 0 }) && xf > 0

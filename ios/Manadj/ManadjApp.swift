@@ -50,6 +50,7 @@ struct WorkspaceView: View {
     @State private var fileTarget = 0
     @State private var pitch: Int?
     @State private var xf = true
+    @State private var timingOpen = false
     @State private var fx = false
     @State private var effect = 0
     @State private var fxTarget = 0
@@ -58,7 +59,7 @@ struct WorkspaceView: View {
     private let fxBeats = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
     @State private var fxDepth = -0.5
     @State private var selected = 0
-    @State private var notice: String?
+    @State private var sessionsOpen = false
     var body: some View {
         GeometryReader { geometry in
             let landscape = geometry.size.width > geometry.size.height
@@ -74,7 +75,7 @@ struct WorkspaceView: View {
                         .animation(.easeOut(duration: 0.12), value: items.map(\.id))
                 }
                 .overlay(alignment: .top) {
-                    if let notice { Text(notice).font(Ink.font(11)).padding(8).background(Ink.crust).padding(.top, 50).onTapGesture { self.notice = nil } }
+                    if let issue = model.historyError { Text(issue).font(Ink.font(11)).padding(8).background(Ink.crust).padding(.top, 50).onTapGesture { model.historyError = nil } }
                 }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardOpen = true }
@@ -85,11 +86,14 @@ struct WorkspaceView: View {
             case .failure(let error): model.error = error.localizedDescription
             }
         }
+        .sheet(isPresented: $sessionsOpen) {
+            SessionHistoryView(archive: model.sessionArchive).environmentObject(model)
+        }
         .sheet(isPresented: $saved) { SettingsView().environmentObject(model) }
         .alert("manaDJ", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in outputRoute = AVAudioSession.sharedInstance().currentRoute }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { _ in outputRoute = AVAudioSession.sharedInstance().currentRoute; model.applyTiming() }
         .onChange(of: browsing) { old, value in
             #if DEBUG
             print("BROWSE_STATE actionCount=\(browseActionCount) old=\(old) new=\(value) uptime=\(ProcessInfo.processInfo.systemUptime)")
@@ -309,15 +313,21 @@ struct WorkspaceView: View {
             VStack(spacing: 4) {
                 HStack(spacing: 5) {
                     HStack(spacing: 0) {
-                        Button("QUANT") { model.quantize.toggle(); model.set(MDJQuantize, 0, model.quantize ? 1 : 0) }.buttonStyle(PerformanceKeyStyle(active: model.quantize)).feedbackTarget("Quantize")
-                        Button { feedback.contextual = feedback.contextual == "HEARD" ? "FX" : "HEARD" } label: { Image(systemName: "slider.horizontal.3").font(.system(size: 10)) }.buttonStyle(PerformanceKeyStyle(color: Ink.muted)).frame(width: 44).disabled(feedback.active).accessibilityLabel("Heard quantization settings")
-                    }.overlay(Capsule().stroke(Ink.edge, lineWidth: 1))
+                        Button("QUANT") { quantization.wrappedValue.toggle() }
+                            .buttonStyle(PerformanceKeyStyle(active: model.quantize))
+                            .accessibilityValue(model.quantize ? "On" : "Off").feedbackTarget("Quantize")
+                        Button { timingOpen = true } label: {
+                            Image(systemName: "slider.horizontal.3").font(.system(size: 15))
+                        }.buttonStyle(PerformanceKeyStyle(active: timingOpen)).frame(width: 44)
+                            .accessibilityLabel("Quantize settings").accessibilityIdentifier("quantize-settings")
+                            .popover(isPresented: $timingOpen) { timingSettings }
+                    }.overlay(Capsule().stroke(Ink.edge, lineWidth: 1).allowsHitTesting(false))
                     Button("XF") { xf.toggle(); if !xf { model.crossfade = 0; model.set(MDJCrossfade, 0, 0) } }.buttonStyle(PerformanceKeyStyle(active: xf)).frame(width: 44)
                     Button { model.waveTouchLock.toggle() } label: { Image(systemName: model.waveTouchLock ? "lock.fill" : "lock.open") }.buttonStyle(PerformanceKeyStyle(active: model.waveTouchLock)).frame(width: 44)
                         .accessibilityLabel("Lock playing waveform touch").accessibilityIdentifier("wave-touch-lock").accessibilityValue(model.waveTouchLock ? "Locked while playing" : "Unlocked")
                 }.frame(height: 44)
                 HStack(spacing: 0) {
-                    Button { notice = "Session replay is not implemented on iOS yet" } label: { Image(systemName: "clock.arrow.circlepath") }
+                    Button { sessionsOpen = true } label: { Image(systemName: "clock.arrow.circlepath") }
                         .buttonStyle(MixerGlassButton()).accessibilityLabel("Sessions")
                     Button { withAnimation { browsing = false; settings.toggle() } } label: { Image(systemName: "gearshape") }
                         .buttonStyle(MixerGlassButton()).accessibilityLabel("Settings").feedbackTarget("Settings")
@@ -344,13 +354,11 @@ struct WorkspaceView: View {
     @ViewBuilder private var contextPanel: some View {
         if feedback.contextual == "SYNC" {
             LANPairing().accessibilityElement(children: .contain).accessibilityIdentifier("center-sync-panel")
-        } else if feedback.contextual == "FX" {
-            fxCard
         } else if feedback.contextual == "FEEDBACK" {
             LiveFeedbackToolbar(session: feedback, model: model)
         } else if feedback.contextual == "OUTPUT" {
             outputContext
-        } else { heardContext }
+        } else { fxCard }
     }
     private func knobColumn(_ index: Int) -> some View {
         VStack(spacing: 0) {
@@ -417,12 +425,31 @@ struct WorkspaceView: View {
             .background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
             .accessibilityElement(children: .contain).accessibilityIdentifier("center-output-panel")
     }
-    private var heardContext: some View {
-        HStack(spacing: 3) {
-            Text("Quantize uses engine time. Latency calibration unavailable.").font(Ink.font(11)).minimumScaleFactor(0.8)
-            Button { feedback.contextual = "FX" } label: { Image(systemName: "xmark").frame(width: 44, height: 44) }
-                .accessibilityLabel("Close latency info")
-        }.padding(5).frame(height: 80).background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
+    private var quantization: Binding<Bool> {
+        Binding(get: { model.quantize }, set: { enabled in
+            model.quantize = enabled
+            model.applyTiming()
+        })
+    }
+    private var timingSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Toggle("Snap to beat", isOn: quantization).accessibilityIdentifier("quantize-toggle")
+            Toggle("Heard timing", isOn: Binding(get: { model.heardTiming }, set: {
+                model.heardTiming = $0
+                model.applyTiming()
+            })).accessibilityIdentifier("heard-toggle")
+            if model.heardTiming {
+                Text(outputDescription).font(.caption).lineLimit(1)
+                Stepper("\(Int(model.delayMS)) ms", value: Binding(get: { model.delayMS }, set: { model.calibrate($0) }), in: 0...2000, step: 5)
+                Slider(value: Binding(get: { model.delayMS }, set: { model.calibrate($0) }), in: 0...2000, step: 5)
+                    .accessibilityLabel("Output delay")
+                Button("Use device estimate") { model.calibrate(nil) }.disabled(model.customDelay == nil)
+            }
+            Text(model.heardTiming ? "Time hot cues, loops and launches to the audio you hear. Delay adjustments are saved for this output." : "Snap cue points and loops to the beat grid. Enable Heard timing to compensate for output delay.")
+                .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button("Done") { timingOpen = false }.buttonStyle(.borderedProminent)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }.padding().frame(width: 268).presentationCompactAdaptation(.popover)
     }
     private var fxCard: some View {
         VStack(spacing: 2) {

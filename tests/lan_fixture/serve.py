@@ -45,6 +45,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 def _parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--live", action="store_true", help="publish synthetic test anchors, no real playback")
+    p.add_argument("--sessions", action="store_true", help="include a short session for replay tests")
     p.add_argument("--port", type=int, default=0, help="loopback port (0 = pick a free one)")
     p.add_argument("--data-dir", type=Path, default=None,
                    help="keep this data dir instead of a deleted temp dir")
@@ -188,6 +189,22 @@ def main() -> int:
     _write_synthetic_wav(wav_path)
     engine = _build_engine(data_dir / "fixture.sqlite")
     track_id = _seed(engine, wav_path)
+    if args.sessions:
+        from datetime import datetime, timedelta
+        from sqlalchemy.orm import Session
+        from backend import models
+
+        with Session(engine) as db:
+            start = datetime(2026, 10, 13)
+            row = models.Session(uuid="synthetic-replay", started_at=start, ended_at=start + timedelta(seconds=1))
+            db.add(row)
+            db.flush()
+            db.add(models.SessionChunk(session_id=row.id, seq=0, events_json=json.dumps([
+                {"kind": "load", "channel": "A", "trackId": track_id, "t": 0},
+                {"kind": "transport", "channel": "A", "action": "play", "playhead": 0, "t": 0},
+                {"kind": "transport", "channel": "A", "action": "pause", "playhead": 1, "t": 1},
+            ])))
+            db.commit()
 
     registry = DeviceRegistry()
     pairing = PairingRequests(registry)

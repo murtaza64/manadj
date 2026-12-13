@@ -71,7 +71,7 @@ struct SettingsView: View {
                 Divider().overlay(Ink.edge)
                 SectionLabel(title: "IMPLEMENTATION STATUS")
                 Text("Native SwiftUI interface · AVFoundation audio output and file decoding · shared C++ DSP engine · Swift library and Follow ranking. This is implementation work, not a verified release.").font(Ink.font(12)).foregroundStyle(Ink.muted)
-                Text("Still missing: desktop write-back, saved imports browser, Session replay/timeline, phase alignment when joining mid-play, scratch gestures, stems, heard-latency calibration, full detail-waveform editing and four-channel output. Read the Android coverage map in ios/FEATURE_COVERAGE.md.").font(Ink.font(12)).foregroundStyle(Ink.warning)
+                Text("Still missing: desktop write-back, saved imports browser, phase alignment when joining mid-play, scratch gestures, stems, guided tap calibration, full detail-waveform editing and four-channel output. Read the Android coverage map in ios/FEATURE_COVERAGE.md.").font(Ink.font(12)).foregroundStyle(Ink.warning)
                 }
             }.padding(16)
         }.background(Ink.base)

@@ -64,6 +64,11 @@ uint64_t mdj_submit(MDJEngine engine, MDJOp op, int deck, double value, int slot
 uint64_t mdj_grid(MDJEngine engine, int deck, double bpm, double anchor);
 uint64_t mdj_filter(MDJEngine engine, int deck, double position);
 uint64_t mdj_fx(MDJEngine engine, int effect, int target, bool on, double depth, double beats);
+// A replay has its own engine. All commands are scheduled on its render clock.
+uint64_t mdj_replay_op(MDJEngine, uint64_t, MDJOp, int, double, int);
+uint64_t mdj_replay_region(MDJEngine, uint64_t, int, double, double, double);
+uint64_t mdj_replay_filter(MDJEngine, uint64_t, int, double);
+uint64_t mdj_replay_fx(MDJEngine, uint64_t, int, int, bool, double, double);
 void mdj_routing(MDJEngine engine, bool splitMono);
 MDJDeck mdj_deck(MDJEngine engine, int deck);
 bool mdj_stream_claim(MDJEngine engine, int deck, uint64_t load, uint64_t transport, int rate, double seconds);

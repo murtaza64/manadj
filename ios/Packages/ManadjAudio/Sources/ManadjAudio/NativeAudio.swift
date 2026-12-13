@@ -66,6 +66,22 @@ private final class NotificationTokens: @unchecked Sendable {
 @MainActor public final class NativeAudio {
     private let handle: EngineHandle
     private let graph = AVAudioEngine()
+    private var localReader: LocalHistoryRecorder?
+    private var localTask: Task<Void, Never>?
+    public func enableLocalHistory(root: URL, journal: SessionEventJournal) throws {
+        guard localReader == nil, captureRuntime == nil else { throw AudioFailure("Another session recorder is active") }
+        let reader = LocalHistoryRecorder(root: root, journal: journal)
+        localReader = reader
+        mdj_capture_enable(handle.raw, true)
+        localTask = Task.detached(priority: .userInitiated) { [weak self, handle] in
+            do { try await reader.consume(handle) }
+            catch {
+                mdj_capture_enable(handle.raw, false)
+                await MainActor.run { [weak self] in self?.onCaptureFailure?("History stopped. The last session is incomplete. \(error.localizedDescription)") }
+            }
+        }
+    }
+    public func splitHistory(suspended: Bool = false) { localReader?.breakSession(suspended: suspended) }
     private let node: AVAudioSourceNode
     private var sequence: UInt64 = 0
     private var captureLoads = SessionCaptureLoads()
@@ -110,9 +126,14 @@ private final class NotificationTokens: @unchecked Sendable {
             })
         }
     }
-    deinit { handle.cancel() }
+    deinit { localTask?.cancel(); handle.cancel() }
 
     public var feedbackNarration = false
+    public var latencyOverride: Double?
+    public var reportedLatency: Double {
+        let session = AVAudioSession.sharedInstance()
+        return min(2, max(0, session.outputLatency + session.ioBufferDuration))
+    }
     public func start() throws {
         guard !requiresRebuild else { throw AudioFailure("Audio services reset. Close and reopen manaDJ before resuming.") }
         guard !running else { return }
@@ -125,9 +146,10 @@ private final class NotificationTokens: @unchecked Sendable {
         graph.prepare()
         try graph.start()
         running = true
-        send(MDJHeardLatency, value: session.outputLatency + session.ioBufferDuration)
+        send(MDJHeardLatency, value: latencyOverride ?? reportedLatency)
     }
     private func interrupt(_ reason: String) {
+        localReader?.breakSession(suspended: false)
         stopSessionCapture(incomplete: true)
         for deck in 0..<4 { send(MDJPause, deck: deck); send(MDJBend, deck: deck, value: 0); send(MDJCueUp, deck: deck); for slot in 0..<8 { send(MDJHotCueUp, deck: deck, slot: slot) } }
         // Output stops immediately. Queued pauses apply at restart, before samples.
@@ -138,10 +160,9 @@ private final class NotificationTokens: @unchecked Sendable {
     @discardableResult public func send(_ op: MDJOp, deck: Int = 0, value: Double = 0, slot: Int = 0) -> Bool {
         mdj_submit(handle.raw, op, Int32(deck), value, Int32(slot)) != 0
     }
-    // No app caller invokes this candidate entry point. Explicit arming is
-    // unavailable until Apple and storage/service acceptance is complete.
+    // The cloud evidence path is separate from local history. They cannot own the same queue.
     public func prepareSessionCapture(journal: SessionEventJournal, libraryIdentity: String) throws {
-        guard captureRuntime == nil, captureTask == nil, captureFailure == nil,
+        guard localReader == nil, captureRuntime == nil, captureTask == nil, captureFailure == nil,
               !libraryIdentity.isEmpty else { throw AudioFailure("Capture epoch unavailable. Reopen the app before another capture.") }
         for deck in 0..<4 {
             let token = mdj_deck(handle.raw, Int32(deck)).load
@@ -159,6 +180,7 @@ private final class NotificationTokens: @unchecked Sendable {
     }
     public var sessionCaptureIsPrepared: Bool { captureRuntime != nil }
     @discardableResult public func stopSessionCapture(incomplete: Bool = true) -> Task<Void, Never>? {
+        guard localReader == nil else { return nil }
         let token = mdj_capture_request_stop(handle.raw)
         let prior = captureTask
         guard let runtime = captureRuntime else { return nil }
@@ -221,9 +243,31 @@ private final class NotificationTokens: @unchecked Sendable {
         var value = MDJCaptureSnapshot()
         return mdj_capture_snapshot(handle.raw, &value) ? value : nil
     }
+    public func schedule(_ frame: UInt64, _ op: MDJOp, _ deck: Int, _ value: Double = 0, slot: Int = 0) throws {
+        guard mdj_replay_op(handle.raw, frame, op, Int32(deck), value, Int32(slot)) != 0 else { throw AudioFailure("Replay queue full") }
+    }
+    public func scheduleRegion(_ frame: UInt64, _ deck: Int, _ start: Double, _ end: Double, _ head: Double) throws {
+        guard mdj_replay_region(handle.raw, frame, Int32(deck), start, end, max(0,head)) != 0 else { throw AudioFailure("Invalid replay region") }
+    }
+    public func scheduleFilter(_ frame: UInt64, _ deck: Int, _ value: Double) throws {
+        guard mdj_replay_filter(handle.raw, frame, Int32(deck), value) != 0 else { throw AudioFailure("Replay filter unavailable") }
+    }
+    public func scheduleFX(_ frame: UInt64, _ effect: Int, _ target: Int, _ on: Bool, _ depth: Double, _ beats: Double) throws {
+        guard mdj_replay_fx(handle.raw, frame, Int32(effect), Int32(target), on, depth, beats) != 0 else { throw AudioFailure("Replay FX unavailable") }
+    }
+    // Only the dedicated audition engine is discarded this way.
+    public func endReplay() { graph.stop(); running = false; handle.cancel() }
     public var renderedFrames: UInt64 { mdj_frames(handle.raw) }
     public var starvedFrames: UInt64 { mdj_starved_frames(handle.raw) }
-    public func state(_ deck: Int) -> MDJDeck { mdj_deck(handle.raw, Int32(deck)) }
+    public func state(_ deck: Int) -> MDJDeck {
+        var snapshot = mdj_deck(handle.raw, Int32(deck))
+        // An interrupted graph cannot drain its queued pause until restart.
+        if !running {
+            snapshot.playing = false
+            snapshot.preview = false
+        }
+        return snapshot
+    }
     public func grid(_ deck: Int, bpm: Double, anchor: Double) { _ = mdj_grid(handle.raw, Int32(deck), bpm, anchor) }
     public func filter(_ deck: Int, position: Double) { _ = mdj_filter(handle.raw, Int32(deck), position) }
     public func splitOutput(_ on: Bool) { mdj_routing(handle.raw, on) }
@@ -236,12 +280,14 @@ private final class NotificationTokens: @unchecked Sendable {
     }
     public func stopRecording() { mdj_record_stop(handle.raw, false) }
 
-    public func load(_ url: URL, deck: Int, libraryTrackID: Int? = nil) async throws -> Double {
+    public func load(_ url: URL, deck: Int, libraryTrackID: Int? = nil, title: String? = nil) async throws -> Double {
         guard (0..<4).contains(deck) else { throw AudioFailure("Invalid deck") }
         try start()
         sequence += 1
         let load = sequence, engine = handle
-        if let libraryTrackID {
+        if let reader = localReader {
+            reader.register(token: load, url: url, track: libraryTrackID, title: title)
+        } else if let libraryTrackID {
             do { try captureLoads.register(deck: deck, token: load, trackID: libraryTrackID) }
             catch { stopSessionCapture(incomplete: true); throw error }
         } else if captureRuntime != nil {

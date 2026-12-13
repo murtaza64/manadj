@@ -258,6 +258,56 @@ final class WorkspaceUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: wave)], timeout: 5), .completed, "Paused drag stays available")
         let shot = XCTAttachment(screenshot: app.screenshot()); shot.name = "Compact labeled center controls with playing-only waveform lock"; shot.lifetime = .keepAlways; add(shot)
     }
+    @MainActor func testReviewDetectedSessionAndSaveTransition() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--performance-ui-fixture", "--history-ui-fixture"]
+        app.launch()
+        XCTAssertTrue(app.buttons["Sessions"].waitForExistence(timeout: 15))
+        app.buttons["Sessions"].tap()
+        let row = app.buttons["local-session"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8))
+        row.tap()
+        let handover = app.buttons["review-handover"].firstMatch
+        XCTAssertTrue(handover.waitForExistence(timeout: 8))
+        handover.tap()
+        XCTAssertTrue(app.buttons["Set at playhead"].waitForExistence(timeout: 4))
+        app.swipeUp()
+        app.buttons["Set at playhead"].tap()
+        app.buttons["Save transition"].tap()
+        XCTAssertTrue(app.staticTexts["Saved on this iPhone"].waitForExistence(timeout: 5))
+        app.buttons["Close"].firstMatch.tap()
+        app.buttons["Saved"].firstMatch.tap()
+        let saved = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Synthetic pulse A")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 5))
+        saved.tap()
+        XCTAssertTrue(app.buttons["Update transition"].waitForExistence(timeout: 5))
+    }
+    @MainActor func testQuantizeSettingsWithFeedbackOpen() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--performance-ui-fixture"]
+        app.launch()
+        let settings = app.buttons["quantize-settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        let quant = app.buttons["QUANT"]
+        for feedback in [false, true] {
+            if feedback {
+                app.buttons["feedback-open"].tap()
+                app.buttons["center-tab-fx"].tap()
+            }
+            XCTAssertTrue(settings.isHittable)
+            settings.tap()
+            let toggle = app.switches["quantize-toggle"].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 3))
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+            let heard = app.switches["heard-toggle"].firstMatch
+            heard.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+            XCTAssertEqual(app.buttons["Use device estimate"].exists, !feedback)
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertEqual(quant.value as? String, feedback ? "Off" : "On")
+        }
+        app.buttons["feedback-open"].tap()
+        XCTAssertTrue(app.buttons["feedback-review-open"].waitForExistence(timeout: 3))
+    }
     @MainActor func testStandardWorkspaceSettingsAndPitch() {
         defer { captureFailure() }
         let app = XCUIApplication(); app.launchArguments = ["--performance-ui-fixture"]; app.launch()

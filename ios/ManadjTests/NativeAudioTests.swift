@@ -330,6 +330,101 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertEqual(marked.size, image.size)
     }
 
+    @MainActor func testReplayHandoverAndEditing() async throws {
+        let root = try XCTUnwrap(AppModel.makePerformanceUIFixture())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(storageRoot: root)
+        let doc = ReplayDocument(source: "fixture", title: "Two decks", events: try AppModel.fixtureMix(root))
+        let timeline = try doc.timeline()
+        let blend = try XCTUnwrap(timeline.blends.first)
+        XCTAssertEqual(blend.start, 4)
+        XCTAssertEqual(blend.end, 9)
+        XCTAssertEqual(timeline.cursor(7).0.decks[1].head(7), 5)
+        var edit = TransitionEdit(source: doc.source, name: "Trial", start: 3, end: 12, outDeck: 0, inDeck: 1)
+        edit.moves = [MixEvent(t: 5, kind: "control", channel: "A", control: "eqLow", value: 0.7)]
+        try await model.sessionArchive.save(edit, document: doc)
+        let reopened = try await SessionArchive(root: root).saved()
+        XCTAssertEqual(reopened.count, 1)
+        let saved = try XCTUnwrap(reopened.first)
+        let edited = try saved.document.timeline(edit: saved.edit)
+        XCTAssertEqual(edited.cursor(7).0.decks[0].eq[0], 0.7)
+        XCTAssertEqual(timeline.cursor(7).0.decks[0].eq[0], 0.1)
+        let player = SessionPlayer()
+        player.position = 3.9
+        player.play(doc, timeline: edited, end: 4.4, model: model, archive: model.sessionArchive)
+        for _ in 0..<200 {
+            if !player.running { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        XCTAssertNil(player.problem)
+        XCTAssertEqual(player.position, 4.4, accuracy: 0.01)
+        XCTAssertFalse(player.running)
+        XCTAssertEqual(model.audio?.state(0).load, 0)
+        var bailout = doc.events
+        bailout[5] = MixEvent(t: 9, kind: "transport", channel: "B", action: "pause", playhead: 7)
+        XCTAssertTrue(try MixTimeline(events: bailout).blends.isEmpty)
+    }
+
+    @MainActor func testAutomaticLocalSession() async throws {
+        let root = try XCTUnwrap(AppModel.makePerformanceUIFixture())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(storageRoot: root)
+        model.startHistory()
+        let journal = try XCTUnwrap(model.historyJournal)
+        let audio = try XCTUnwrap(model.audio)
+        let store = try LibraryStore(root: root.appendingPathComponent("library"))
+        let text = try String(contentsOf: store.root.appendingPathComponent("snapshot.json"), encoding: .utf8)
+        let track = try SnapshotJson.parse(text).tracks[0]
+        let file = try XCTUnwrap(store.audioFile(track))
+        _ = try await audio.load(file, deck: 0, libraryTrackID: track.id, title: track.title)
+        try await Task.sleep(for: .milliseconds(180))
+        let silent = await journal.all()
+        XCTAssertTrue(silent.isEmpty)
+        model.play(0)
+        try await Task.sleep(for: .milliseconds(350))
+        audio.send(MDJEq, deck: 0, value: 0.7, slot: 2)
+        try await Task.sleep(for: .milliseconds(1100))
+        model.play(0)
+        try await Task.sleep(for: .milliseconds(120))
+        audio.splitHistory()
+        try await Task.sleep(for: .milliseconds(250))
+        let rows = await journal.all()
+        XCTAssertNil(model.historyError)
+        let row = try XCTUnwrap(rows.first)
+        XCTAssertNotNil(row.endedAt)
+        XCTAssertFalse(row.incomplete)
+        XCTAssertTrue(row.chunks.count > 1)
+        let events = row.chunks.map { String(decoding: $0.events, as: UTF8.self) }.joined()
+        XCTAssertTrue(events.contains("synthetic-A.wav"))
+        XCTAssertTrue(events.contains("eqHigh"))
+    }
+
+    @MainActor func testRouteChangeWaitsForOneExplicitPlay() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(storageRoot: root)
+        let audio = try XCTUnwrap(model.audio)
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "synthetic-A", withExtension: "wav"))
+        _ = try await audio.load(url, deck: 0)
+        model.play(0)
+        try await Task.sleep(for: .milliseconds(180))
+        model.poll()
+        XCTAssertTrue(model.decks[0].engine.playing)
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            userInfo: [AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+        for _ in 0..<50 where audio.running { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(audio.running)
+        XCTAssertFalse(audio.state(0).playing)
+        let stopped = audio.state(0).position
+        try await Task.sleep(for: .milliseconds(150))
+        XCTAssertEqual(audio.state(0).position, stopped, accuracy: 0.001)
+        model.play(0)
+        try await Task.sleep(for: .milliseconds(180))
+        XCTAssertTrue(audio.state(0).playing)
+        XCTAssertGreaterThan(audio.state(0).position, stopped)
+    }
+
     @MainActor func testPreviewPlayTakeoverSurvivesCueRelease() async throws {
         let audio = try NativeAudio()
         let url = try XCTUnwrap(Bundle.main.url(forResource: "synthetic-A", withExtension: "wav"))
@@ -562,6 +657,26 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertEqual(track.id, object["track_id"] as? Int)
         XCTAssertEqual(track.audioRev, object["audio_rev"] as? String)
         XCTAssertEqual(track.previewRev, object["preview_rev"] as? String)
+        let archive = SessionArchive(root: root)
+        let headers = try await archive.headers(connection)
+        let header = try XCTUnwrap(headers.first(where: { $0.uuid == "synthetic-replay" }))
+        let document = try await archive.desktop(header, connection)
+        let timeline = try document.timeline()
+        XCTAssertEqual(timeline.spans.first?.track, track.id)
+        XCTAssertEqual(timeline.duration, 1)
+        let first = timeline.cursor(0).0.decks[0]
+        let material = try await archive.audio(first, document: document, connection: connection)
+        let offline = try await archive.audio(first, document: document, connection: nil)
+        XCTAssertEqual(material, offline)
+        let player = SessionPlayer()
+        let model = AppModel(storageRoot: root)
+        player.play(document, timeline: timeline, end: 1, model: model, archive: archive)
+        for _ in 0..<160 {
+            if !player.running { break }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        XCTAssertNil(player.problem)
+        XCTAssertEqual(player.position, 1, accuracy: 0.01)
         let preview = await repository.preview(track)
         XCTAssertNotNil(preview, "Real MPK1/MWF1 preview must populate the cache")
         let downloaded = try await repository.audio(track, connection: connection)
