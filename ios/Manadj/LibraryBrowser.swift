@@ -255,6 +255,16 @@ struct LibraryBrowser: View {
         }
         private func filter() async {
             guard let snapshot = model.snapshot else { filteredRows = []; return }
+            // Workspace already prepared this exact query off the main thread.
+            // Reuse it when opening or returning to the unfiltered collection.
+            if !initialRows.isEmpty && source == .collection && search.isEmpty && sort == .dateAdded
+                && !downloadedOnly && tags.isEmpty && bpmCenter == nil && energy == 0 && !followEnabled {
+                filteredRows = nil
+                followLabels = [:]
+                followMatches = [:]
+                filtering = false
+                return
+            }
             filtering = true
             var q = LibraryQuery()
             q.search = search; q.playlistId = playlist; q.sort = sort; q.descending = sort == .dateAdded

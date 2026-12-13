@@ -1,4 +1,5 @@
 import SwiftUI
+import Darwin
 
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
@@ -132,6 +133,30 @@ private final class DesktopBrowser: NSObject, ObservableObject, @preconcurrency 
     func netServiceBrowser(_ browser: NetServiceBrowser, didNotSearch errorDict: [String: NSNumber]) {
         hint = "Check LAN access"
     }
+    // A legacy numeric origin can be labeled from an exact service match.
+    // Never migrate credentials or change the connection on discovery alone.
+    func matchingHostname(for url: URL) -> String? {
+        guard let host = url.host, let port = url.port else { return nil }
+        let matches = choices.compactMap { name, choice -> String? in
+            guard choice.port == port, let records = services[name]?.addresses else { return nil }
+            for data in records {
+                var address = sockaddr_storage()
+                guard data.count >= MemoryLayout<sockaddr_in>.size,
+                      data.count <= MemoryLayout<sockaddr_storage>.size else { continue }
+                _ = withUnsafeMutableBytes(of: &address) { data.copyBytes(to: $0) }
+                var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                let result = withUnsafePointer(to: &address) { ptr in
+                    ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                        getnameinfo($0, socklen_t(data.count), &buffer, socklen_t(NI_MAXHOST), nil, 0, NI_NUMERICHOST)
+                    }
+                }
+                if result == 0 && String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self) == host { return choice.host }
+            }
+            return nil
+        }
+        let names = Set(matches)
+        return names.count == 1 ? names.first : nil
+    }
     func netServiceDidResolveAddress(_ sender: NetService) {
         guard services[sender.name] === sender, let name = sender.hostName,
               let url = LANPairing.localURL(name, port: sender.port) else { return }
@@ -174,19 +199,31 @@ struct LANPairing: View {
         return localURL(String(parts[0]), port: port)
     }
     private func displayName(_ url: URL) -> String {
-        guard let host = url.host, Self.localURL(host) != nil else { return "Paired desktop" }
+        guard let host = url.host, Self.localURL(host) != nil else {
+            return browser.matchingHostname(for: url) ?? "Old pairing"
+        }
         if let port = url.port, port != 48127 { return "\(host):\(port)" }
         return host
     }
     private var chosen: URL? {
         selection ?? (browser.choices.count == 1 ? browser.choices.values.first : nil)
     }
+    private func useHostname() {
+        guard let url = Self.typedURL(hostname) else { return }
+        selection = url
+        code = ""
+        enterHost = false
+    }
+    private var needsDiscovery: Bool {
+        guard !changing, let host = model.syncConnection?.baseURL.host else { return true }
+        return Self.localURL(host) == nil
+    }
     private var search: some View {
         Button("Search") {
             selection = nil
             code = ""
-            if changing || model.syncConnection == nil { browser.start() }
-            else { changing = true }
+            if needsDiscovery { browser.start() }
+            if model.syncConnection != nil { changing = true }
         }.buttonStyle(.bordered).controlSize(.small).fixedSize().accessibilityIdentifier("lan-search")
     }
     private var progress: String {
@@ -197,12 +234,16 @@ struct LANPairing: View {
     var body: some View {
         VStack(spacing: 2) {
             if model.busy {
-                HStack { ProgressView().controlSize(.small); Text(progress) }.frame(height: 30)
-                Button("CANCEL") { model.cancelWork() }.buttonStyle(PerformanceKeyStyle(color: Ink.warning)).frame(height: 44)
+                Text(model.pairingDesktop.map(displayName) ?? model.syncConnection.map { displayName($0.baseURL) } ?? "Desktop sync")
+                    .frame(height: 30).accessibilityIdentifier("sync-hostname")
+                HStack(spacing: 4) {
+                    Text(progress).frame(maxWidth: .infinity)
+                    Button("CANCEL") { model.cancelWork() }.buttonStyle(PerformanceKeyStyle(color: Ink.warning)).frame(width: 64)
+                }.frame(height: 44)
             } else if let desktop = model.syncConnection?.baseURL, !changing {
                 HStack(spacing: 5) {
                     Image(systemName: "desktopcomputer").foregroundStyle(Ink.play)
-                    Text(displayName(desktop)).truncationMode(.middle)
+                    Text(displayName(desktop)).truncationMode(.middle).accessibilityIdentifier("sync-hostname")
                         .frame(maxWidth: .infinity)
                     search
                 }.frame(height: 30)
@@ -235,7 +276,7 @@ struct LANPairing: View {
                         .accessibilityIdentifier("desktop-chooser")
                     search
                 }.frame(height: 30)
-                .onAppear { browser.start() }.onDisappear { browser.stop() }
+
                 HStack(spacing: 3) {
                     SecureField("LAN code", text: $code)
                         .textInputAutocapitalization(.characters).autocorrectionDisabled().keyboardType(.asciiCapable)
@@ -253,6 +294,10 @@ struct LANPairing: View {
         }.font(Ink.font(12, bold: true)).lineLimit(1).minimumScaleFactor(0.75)
         .padding(2).frame(maxWidth: .infinity).frame(height: 80)
         .background(Ink.panel, in: RoundedRectangle(cornerRadius: 10))
+        .task(id: needsDiscovery) {
+            if needsDiscovery { browser.start() } else { browser.stop() }
+        }
+        .onDisappear { browser.stop() }
         .onChange(of: chosen) { previous, next in if previous != nil && previous != next { code = "" } }
         .sheet(isPresented: $enterHost) {
             NavigationStack {
@@ -260,27 +305,26 @@ struct LANPairing: View {
                     Section {
                         TextField("computer.local", text: $hostname)
                             .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.asciiCapable)
+                            .submitLabel(.done).onSubmit(useHostname)
                             .accessibilityIdentifier("local-hostname")
                     } footer: {
                         Text("Enter your Mac’s local hostname, plus :port if needed, on trusted Wi-Fi. Check Local Network access for manaDJ. Some VPNs block local connections.")
                     }
-                    Button("Use hostname") {
-                        guard let url = Self.typedURL(hostname) else { return }
-                        selection = url
-                        code = ""
-                        enterHost = false
-                    }.disabled(Self.typedURL(hostname) == nil)
                 }
                 .navigationTitle("Desktop hostname").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { enterHost = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Use", action: useHostname).accessibilityLabel("Use hostname")
+                            .disabled(Self.typedURL(hostname) == nil)
+                    }
                 }
             }.presentationDetents([.medium, .large])
         }
         .alert(model.pairedOrigin != nil && !changing ? "Desktop sync" : "Pair on Wi-Fi", isPresented: $help) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(model.pairedOrigin != nil && !changing ? model.status + "\nOpen Settings to download all audio or change desktops." : "On the same trusted Wi-Fi, open Settings → Library → Phone sync on your computer. Enable phone sync, select that computer here, and enter its ten-character pairing code. Allow Local Network access. Traffic is unencrypted.")
+            Text(model.pairedOrigin != nil && !changing ? (model.syncConnection.map { displayName($0.baseURL) } ?? "") + "\n" + model.status + "\nFor an old address-based pairing, choose Search and pair again using the desktop hostname." : "On the same trusted Wi-Fi, open Settings → Library → Phone sync on your computer. Enable phone sync, select that computer here, and enter its ten-character pairing code. Allow Local Network access. Traffic is unencrypted.")
         }
     }
 }

@@ -318,14 +318,14 @@ struct WorkspaceView: View {
                 }.frame(height: 44)
                 HStack(spacing: 0) {
                     Button { notice = "Session replay is not implemented on iOS yet" } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .modifier(MixerGlassButton()).accessibilityLabel("Sessions")
+                        .buttonStyle(MixerGlassButton()).accessibilityLabel("Sessions")
                     Button { withAnimation { browsing = false; settings.toggle() } } label: { Image(systemName: "gearshape") }
-                        .modifier(MixerGlassButton()).accessibilityLabel("Settings").feedbackTarget("Settings")
+                        .buttonStyle(MixerGlassButton()).accessibilityLabel("Settings").feedbackTarget("Settings")
                     Button { model.toggleRecording() } label: { Image(systemName: model.recording ? "stop.fill" : "record.circle") }
-                        .modifier(MixerGlassButton(recording: model.recording))
+                        .buttonStyle(MixerGlassButton(recording: model.recording))
                         .accessibilityLabel(model.recording ? "Stop master recording" : "Record master").feedbackTarget("Master recording")
                     Button { saved = true } label: { Image(systemName: "waveform.path") }
-                        .modifier(MixerGlassButton()).accessibilityLabel("Saved recordings").accessibilityValue("\(model.recordings.count)")
+                        .buttonStyle(MixerGlassButton()).accessibilityLabel("Saved recordings").accessibilityValue("\(model.recordings.count)")
                 }.frame(height: 44).accessibilityIdentifier("compact-session-recording-row")
                 Spacer(minLength: 0)
                 VStack(spacing: 0) {
@@ -355,9 +355,11 @@ struct WorkspaceView: View {
     private func knobColumn(_ index: Int) -> some View {
         VStack(spacing: 0) {
             PerformanceKnob(label: "TRIM", color: Ink.muted, value: value(index, MDJTrim, Double(model.decks[index].engine.trim))).feedbackTarget("Deck \(Ink.deckName(index)) trim")
-            ForEach(0..<3) { i in
-                let eq = model.decks[index].engine.eq
-                PerformanceKnob(label: ["HI", "MID", "LOW"][i], color: Ink.bands[2 - i], value: Binding(get: { Double([eq.2, eq.1, eq.0][i]) }, set: { model.set(MDJEq, index, $0, slot: 2 - i) }), eqKillToggle: true).feedbackTarget("Deck \(Ink.deckName(index)) \(["HI", "MID", "LOW"][i]) EQ")
+            ForEach(0..<3, id: \.self) { i in
+                PerformanceKnob(label: ["HI", "MID", "LOW"][i], color: Ink.bands[2 - i], value: Binding(get: {
+                    let eq = model.decks[index].engine.eq
+                    return Double(i == 0 ? eq.2 : i == 1 ? eq.1 : eq.0)
+                }, set: { model.set(MDJEq, index, $0, slot: 2 - i) }), eqKillToggle: true).feedbackTarget("Deck \(Ink.deckName(index)) \(["HI", "MID", "LOW"][i]) EQ")
             }
             PerformanceKnob(label: "FILTER", color: Ink.muted, value: Binding(get: { Double(model.decks[index].engine.filter) }, set: { model.filter(index, position: $0) }), range: -1...1, neutral: 0).feedbackTarget("Deck \(Ink.deckName(index)) filter")
         }
@@ -455,22 +457,23 @@ private struct NativeRoutePicker: UIViewRepresentable {
     func updateUIView(_ view: AVRoutePickerView, context: Context) {}
 }
 
-private struct MixerGlassButton: ViewModifier {
+private struct MixerGlassButton: ButtonStyle {
     var recording = false
-    @ViewBuilder func body(content: Content) -> some View {
+    func makeBody(configuration: Configuration) -> some View {
+        // Size the visible glass independently of the tap target.
+        face(configuration.label.font(.system(size: 16, weight: .medium))
+            .foregroundStyle(recording ? Ink.danger : Ink.text).frame(width: 36, height: 36))
+            .scaleEffect(configuration.isPressed ? 0.93 : 1)
+            .frame(maxWidth: 48, minHeight: 44).contentShape(Rectangle())
+    }
+    @ViewBuilder private func face<V: View>(_ view: V) -> some View {
         #if compiler(>=6.2)
         if #available(iOS 26.0, *) {
-            content.buttonStyle(.glass).buttonBorderShape(.circle)
-                .controlSize(.large).tint(recording ? Ink.danger : nil)
-                .frame(width: 44, height: 44)
-        } else { fallback(content) }
+            view.glassEffect(.regular.tint(recording ? Ink.danger.opacity(0.3) : nil).interactive(), in: Circle())
+        } else { view.background(Ink.panel, in: Circle()) }
         #else
-        fallback(content)
+        view.background(Ink.panel, in: Circle())
         #endif
-    }
-    private func fallback(_ content: Content) -> some View {
-        content.buttonStyle(PerformanceKeyStyle(color: recording ? Ink.danger : Ink.text, active: recording))
-            .frame(width: 44, height: 44)
     }
 }
 

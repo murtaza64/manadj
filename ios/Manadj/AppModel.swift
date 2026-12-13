@@ -95,7 +95,8 @@ struct DeckViewState {
     @Published var cueMix = 0.0
     private(set) var audio: NativeAudio?
     private var repository: LibraryRepository?
-    private var connection: DesktopConnection?
+    @Published private(set) var pairingDesktop: URL?
+    @Published private var connection: DesktopConnection?
     private var task: Task<Void, Never>?
     private var deckLoads: [Task<Void, Never>?] = Array(repeating: nil, count: 4)
     private var deckLoadIDs: [UUID] = (0..<4).map { _ in UUID() }
@@ -225,6 +226,7 @@ struct DeckViewState {
             }
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--sync-progress-ui-fixture") {
+                connection = try DesktopConnection(url: URL(string: "http://studio.local:48127")!)
                 busy = true
                 syncProgress = .init(phase: .audio, completed: 3, total: 10)
                 status = "Synthetic progress fixture · not a real transfer"
@@ -510,9 +512,10 @@ struct DeckViewState {
         guard !busy, let normalized = LANPairing.normalized(code) else { return }
         task?.cancel()
         busy = true
+        pairingDesktop = desktop
         status = "Checking pairing code…"
         task = Task {
-            defer { busy = false }
+            defer { pairingDesktop = nil; busy = false }
             do {
                 let candidate = try DesktopConnection(url: desktop, pairCode: normalized,
                     deviceId: deviceId, deviceName: UIDevice.current.name)

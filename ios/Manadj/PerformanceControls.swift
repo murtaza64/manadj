@@ -122,7 +122,11 @@ struct PerformanceKnob: View {
         .gesture(DragGesture(minimumDistance: 0).updating($touching) { _, active, _ in active = true }
         .onChanged { drag in
             let span = range.upperBound - range.lowerBound
-            if start == nil { start = value; detent = KnobDetent(offset: (value - neutral) / span) }
+            if start == nil {
+                let current = localValue ?? value
+                start = current
+                detent = KnobDetent(offset: (current - neutral) / span)
+            }
             if horizontal == nil && hypot(drag.translation.width, drag.translation.height) > 6 { horizontal = abs(drag.translation.width) > abs(drag.translation.height) }
             guard let horizontal, let start else { return }
             let travel = Double(horizontal ? drag.translation.width : -drag.translation.height)
@@ -132,9 +136,16 @@ struct PerformanceKnob: View {
             if next != (localValue ?? value) { localValue = next; value = next }
         })
         .onChange(of: touching) { _, held in
-            if !held { start = nil; horizontal = nil; localValue = nil }
+            if !held { start = nil; horizontal = nil }
         }
-        .simultaneousGesture(TapGesture(count: 2).onEnded { value = eqKillToggle && value >= neutral / 2 ? range.lowerBound : neutral; UIImpactFeedbackGenerator(style: .medium).impactOccurred() })
+        .task(id: touching) {
+            // The mixer polls at 10 Hz. Keep the final drag position until the
+            // engine has had a chance to publish it, including on quick flicks.
+            guard !touching, localValue != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            localValue = nil
+        }
+        .simultaneousGesture(TapGesture(count: 2).onEnded { localValue = nil; value = eqKillToggle && value >= neutral / 2 ? range.lowerBound : neutral; UIImpactFeedbackGenerator(style: .medium).impactOccurred() })
         .accessibilityElement().accessibilityLabel(label + " control").accessibilityValue(String(format: "%.2f", value))
         .accessibilityAdjustableAction { direction in value = min(range.upperBound, max(range.lowerBound, value + (direction == .increment ? 0.01 : -0.01))) }
     }

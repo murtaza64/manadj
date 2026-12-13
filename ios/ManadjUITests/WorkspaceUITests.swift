@@ -182,6 +182,7 @@ final class WorkspaceUITests: XCTestCase {
         let count = app.staticTexts["sync-audio-progress"]
         XCTAssertTrue(count.waitForExistence(timeout: 10))
         XCTAssertEqual(count.label, "Audio: 3 of 10 files ready")
+        XCTAssertEqual(app.staticTexts["sync-hostname"].firstMatch.label, "studio.local")
         XCTAssertTrue(app.staticTexts["Completed files, not bytes. Already cached files count as ready."].exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Synthetic full-audio file progress - not device transfer proof"; shot.lifetime = .keepAlways; add(shot)
@@ -281,6 +282,11 @@ final class WorkspaceUITests: XCTestCase {
         let rightFader = app.otherElements["B channel fader"]
         XCTAssertTrue(record.isHittable)
         XCTAssertTrue(recordings.isHittable)
+        let actions = [app.buttons["Sessions"], app.buttons["Settings"], record, recordings]
+        for (left, right) in zip(actions, actions.dropFirst()) {
+            XCTAssertGreaterThanOrEqual(right.frame.midX - left.frame.midX, 42)
+            XCTAssertLessThanOrEqual(left.frame.maxX, right.frame.minX + 0.5)
+        }
         for control in [record, recordings] {
             XCTAssertGreaterThanOrEqual(control.frame.minX, leftFader.frame.maxX)
             XCTAssertLessThanOrEqual(control.frame.maxX, rightFader.frame.minX)
@@ -340,7 +346,12 @@ final class WorkspaceUITests: XCTestCase {
         let cue = app.buttons["A hotcue 1"]
         XCTAssertTrue(cue.exists); cue.press(forDuration: 0.4)
         let eq = app.otherElements["HI control"].firstMatch
-        XCTAssertTrue(eq.exists); eq.doubleTap()
+        XCTAssertTrue(eq.exists)
+        let knob = eq.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        knob.press(forDuration: 0.2, thenDragTo: knob.withOffset(CGVector(dx: 70, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        Thread.sleep(forTimeInterval: 0.5)
+        XCTAssertGreaterThan(Double(eq.value as? String ?? "") ?? 0, 0.6)
+        eq.doubleTap()
         expectation(for: NSPredicate(format: "value == %@", "0.00"), evaluatedWith: eq); waitForExpectations(timeout: 5)
         eq.doubleTap()
         let bend = app.buttons["Momentary pitch bend"].firstMatch
