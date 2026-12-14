@@ -153,10 +153,10 @@ struct LibraryBrowser: View {
                     SwipeToLoad(
                         loadA: { model.loadTarget = 0; if onLoad(track) { searchFocused = false } },
                         loadB: { model.loadTarget = 1; if onLoad(track) { searchFocused = false } },
+                        // #597: a single tap selects; loading is swipe or the long-press menu.
                         tap: {
-                            let wasSearching = searchFocused
-                            if onLoad(track) { searchFocused = false }
-                            else { restoreSearchAfterError = wasSearching || !search.isEmpty }
+                            selectedTrack = selectedTrack == track.id ? nil : track.id
+                            model.noteFeedbackAction("browse-select", value: Double(track.id))
                         },
                         background: selectedTrack == track.id ? Ink.accent.opacity(0.08) : Ink.base
                     ) {
