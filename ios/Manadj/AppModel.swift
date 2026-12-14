@@ -590,6 +590,71 @@ struct DeckViewState {
             }
         }
     }
+    /// #598: approve-on-desktop pairing. The desktop shows a prompt with the same
+    /// match code; approving it hands this phone a device token (stored like a code).
+    func requestPairing(desktop: URL) {
+        guard !busy else { return }
+        task?.cancel()
+        busy = true
+        pairingDesktop = desktop
+        status = "Asking the desktop…"
+        task = Task {
+            defer { pairingDesktop = nil; busy = false }
+            do {
+                let ask = try DesktopConnection(url: desktop, deviceId: deviceId, deviceName: UIDevice.current.name)
+                let client = SyncClient(ask)
+                let ticket = try await client.requestPairing(deviceId: deviceId, deviceName: UIDevice.current.name)
+                status = "Approve on the desktop · match \(ticket.matchCode)"
+                let deadline = Date().addingTimeInterval(Double(ticket.expiresSeconds))
+                while Date() < deadline {
+                    try await Task.sleep(for: .seconds(1))
+                    let answer = try await client.pollPairing(ticket)
+                    if let token = answer.token {
+                        let candidate = try DesktopConnection(url: desktop, deviceToken: token, deviceId: deviceId, deviceName: UIDevice.current.name)
+                        let previous = pairedOrigin
+                        let name = candidate.baseURL.absoluteString
+                        try PairingKeychain.save(token, origin: name)
+                        connection = candidate
+                        origin = name
+                        UserDefaults.standard.set(name, forKey: "desktop.origin")
+                        if let previous, previous != name { try? PairingKeychain.save(nil, origin: previous) }
+                        status = "Paired by approval. Ready to sync."
+                        return
+                    }
+                    if answer.status == "denied" { status = "Pairing denied on the desktop"; return }
+                }
+                status = "Pairing request expired. Ask again."
+            } catch is CancellationError { status = "Pairing cancelled" }
+            catch {
+                status = "Pairing failed"
+                self.error = (error as? SyncError)?.status == 404
+                    ? "This desktop doesn't offer approve-on-desktop pairing. Use the LAN code."
+                    : error.localizedDescription
+            }
+        }
+    }
+    /// True when this phone holds a device token, which live feedback requires.
+    var pairedByApproval: Bool { connection?.deviceToken?.isEmpty == false }
+    /// #598: the recent actions and deck state that give a live phrase its context.
+    func liveFeedbackContext(seconds: Double = 20) -> (actions: [[String: Any]], decks: [[String: Any]]) {
+        let now = Date().timeIntervalSince1970
+        let actions = feedbackActions.filter { now - ($0["at"] as? Double ?? 0) <= seconds }
+        let deckInfo: [[String: Any]] = decks.indices.compactMap { index in
+            let deck = self.decks[index]
+            guard let track = deck.track else { return nil }
+            return ["deck": index, "track_id": track.id, "title": track.title, "playing": deck.engine.playing]
+        }
+        return (actions, deckInfo)
+    }
+    func sendLiveFeedback(kind: String, text: String = "", session: String) async throws {
+        guard let connection, connection.deviceToken?.isEmpty == false else {
+            throw AppFailure("Live feedback needs approve-on-desktop pairing. Settings → pair with ASK.")
+        }
+        let context = liveFeedbackContext()
+        let payload: [String: Any] = ["kind": kind, "text": text, "session": session,
+            "time": ISO8601DateFormatter().string(from: Date()), "actions": context.actions, "decks": context.decks]
+        try await SyncClient(connection).liveFeedback(payload)
+    }
     func sync(allAudio: Bool = false) {
         guard !busy else { return }
         guard let repository, let connection else { error = "Pair this iPhone with the desktop first"; return }

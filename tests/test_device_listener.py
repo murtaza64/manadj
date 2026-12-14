@@ -226,3 +226,52 @@ def test_startup_moves_legacy_state(data_root, monkeypatch):
     (data_root / "config.toml").write_text("[device_sync]\nenabled = false\nport = 48557\n")
     device_listener.apply_settings()
     assert json.loads((data_root / "data" / "device_sync.json").read_text()) == {"enabled": False, "port": 48557}
+
+
+def _approved_token(client, pairing, device_id="phone-live"):
+    ask = client.post("/api/device-pair/request", json={"device_id": device_id, "device_name": "iPhone Air"}).json()
+    pairing.decide(ask["id"], approve=True)
+    return client.get(f"/api/device-pair/request/{ask['id']}").json()["token"]
+
+
+def test_live_feedback_appends_workshop_lines(paired_client, pairing, tmp_path, monkeypatch):
+    """#598: each spoken phrase becomes one {time, kind, text} JSONL line."""
+    from backend.device_pairing import TOKEN_HEADER
+
+    target = tmp_path / "workshop" / "live.jsonl"
+    monkeypatch.setenv("MANADJ_LIVE_FEEDBACK_FILE", str(target))
+    headers = {TOKEN_HEADER: _approved_token(paired_client, pairing)}
+    assert paired_client.post("/api/device-sync/live-feedback", json={"kind": "start"}, headers=headers).status_code == 200
+    body = {
+        "text": "  single tap loaded the wrong deck  ",
+        "actions": [{"at": 1.5, "action": "load-request", "deck": 0, "value": 1259, "extra": "ignored"}],
+        "decks": [{"deck": 0, "track_id": 1186, "title": "Friends", "playing": True}],
+    }
+    assert paired_client.post("/api/device-sync/live-feedback", json=body, headers=headers).json() == {"received": True, "kind": "feedback"}
+    start, phrase = [json.loads(line) for line in target.read_text().splitlines()]
+    assert start["kind"] == "start" and start["text"] == ""
+    assert phrase["kind"] == "feedback" and phrase["text"] == "single tap loaded the wrong deck"
+    assert phrase["device"] == "iPhone Air" and phrase["source"] == "iphone"
+    assert phrase["actions"] == [{"at": 1.5, "action": "load-request", "deck": 0, "value": 1259.0}]
+    assert phrase["decks"][0]["title"] == "Friends" and phrase["time"].endswith("Z")
+
+
+def test_live_feedback_requires_device_token(paired_client, pairing, tmp_path, monkeypatch):
+    from backend.device_pairing import TOKEN_HEADER
+
+    target = tmp_path / "live.jsonl"
+    monkeypatch.setenv("MANADJ_LIVE_FEEDBACK_FILE", str(target))
+    by_code = paired_client.post("/api/device-sync/live-feedback", json={"text": "hi"}, headers={PAIR_HEADER: "ABCDE-FGHJK"})
+    assert by_code.status_code == 401
+    headers = {TOKEN_HEADER: _approved_token(paired_client, pairing, "phone-empty")}
+    assert paired_client.post("/api/device-sync/live-feedback", json={"text": "   "}, headers=headers).status_code == 422
+    assert not target.exists()
+
+
+def test_live_feedback_defaults_to_data_root(paired_client, pairing, data_root, monkeypatch):
+    from backend.device_pairing import TOKEN_HEADER
+
+    monkeypatch.delenv("MANADJ_LIVE_FEEDBACK_FILE", raising=False)
+    headers = {TOKEN_HEADER: _approved_token(paired_client, pairing, "phone-default")}
+    paired_client.post("/api/device-sync/live-feedback", json={"text": "bpm looks off"}, headers=headers)
+    assert json.loads((data_root / "data" / "live-feedback.jsonl").read_text())["text"] == "bpm looks off"

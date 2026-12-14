@@ -289,6 +289,15 @@ struct LANPairing: View {
                     }.buttonStyle(PerformanceKeyStyle(active: Self.normalized(code) != nil && chosen != nil))
                         .frame(width: 54, height: 44).disabled(Self.normalized(code) == nil || chosen == nil)
                         .accessibilityIdentifier("lan-pair")
+                    // #598: no code to type; approve the request on the desktop instead.
+                    Button("ASK") {
+                        guard let url = chosen else { return }
+                        model.requestPairing(desktop: url)
+                        code = ""; changing = false
+                    }.buttonStyle(PerformanceKeyStyle(color: Ink.play, active: chosen != nil))
+                        .frame(width: 50, height: 44).disabled(chosen == nil || model.busy)
+                        .accessibilityLabel("Request pairing, approve on the desktop")
+                        .accessibilityIdentifier("lan-ask")
                 }.frame(height: 44)
             }
         }.font(Ink.font(12, bold: true)).lineLimit(1).minimumScaleFactor(0.75)

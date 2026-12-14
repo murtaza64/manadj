@@ -135,6 +135,15 @@ public final class SyncClient: Sendable {
         guard rename(staging.path, target.path) == 0 else { throw SyncError("Could not save downloaded audio") }
     }
 
+    /// #598: one live phrase (or session start/end) for the desktop's live feedback file.
+    /// Requires an approve-on-desktop device token; the shared code is refused (401).
+    public func liveFeedback(_ payload: [String: Any]) async throws {
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        var request = connection.request(path: "/live-feedback", method: "POST", body: body)
+        request.timeoutInterval = 10
+        let (_, response) = try await session.data(for: request)
+        try check(response)
+    }
     public struct PairTicket: Sendable { public let id: String; public let matchCode: String; public let expiresSeconds: Int }
     public func requestPairing(deviceId: String, deviceName: String) async throws -> PairTicket {
         let body = try JSONSerialization.data(withJSONObject: ["device_id": deviceId, "device_name": deviceName])

@@ -27,20 +27,24 @@ from __future__ import annotations
 import hashlib
 import json
 import mimetypes
+import os
 import struct
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload, undefer
 from starlette.concurrency import run_in_threadpool
 
 from .. import shipped_defaults
+from ..data_root import data_root
 from ..database import get_db
 from ..feedback import REQUEST_LIMIT, Submission
 from ..key import Key
@@ -680,3 +684,78 @@ async def submit_feedback(request: Request, response: Response):
             HTTPException(422, "Invalid feedback input; check field, attachment and size limits")
         ) from None
     return await run_in_threadpool(service.submit, submission)
+
+
+# ── Live feedback (#598): phrases spoken while DJing, one JSONL line each ──
+#
+# The phone transcribes on-device and posts each phrase as it is heard. The
+# desktop only appends to a local JSONL file in the live workshop's
+# {time, kind, text} shape, so the same agent loop that read the Mac
+# workshop's notes reads these. Nothing is filed or sent anywhere else.
+
+LIVE_FEEDBACK_ENV = "MANADJ_LIVE_FEEDBACK_FILE"
+_live_lock = Lock()
+
+
+class LiveAction(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    at: float
+    action: str = Field(max_length=64)
+    deck: int | None = None
+    value: float | None = None
+    slot: int | None = None
+
+
+class LiveDeck(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    deck: int
+    track_id: int | None = None
+    title: str | None = Field(default=None, max_length=300)
+    playing: bool = False
+
+
+class LiveFeedbackIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    kind: Literal["start", "feedback", "end"] = "feedback"
+    text: str = Field(default="", max_length=2000)
+    time: datetime | None = None
+    session: str | None = Field(default=None, max_length=64)
+    actions: list[LiveAction] = Field(default_factory=list, max_length=200)
+    decks: list[LiveDeck] = Field(default_factory=list, max_length=4)
+
+
+def live_feedback_file() -> Path:
+    configured = os.environ.get(LIVE_FEEDBACK_ENV)
+    if configured:
+        return Path(configured).expanduser()
+    return data_root() / "data" / "live-feedback.jsonl"
+
+
+@router.post("/live-feedback")
+def post_live_feedback(body: LiveFeedbackIn, request: Request, response: Response):
+    """Append one live phrase from a paired phone to the live feedback file.
+
+    Requires a device-token pairing (approve-on-desktop), like /feedback: the
+    shared pairing code reads the library but cannot write feedback."""
+    response.headers["Cache-Control"] = "no-store"
+    if getattr(request.state, "device", None) is None:
+        raise _no_store(HTTPException(401, "Live feedback requires a paired device"))
+    if body.kind == "feedback" and not body.text.strip():
+        raise _no_store(HTTPException(422, "Live feedback needs text"))
+    device_id, name = _device(request)
+    record = {
+        "time": (body.time or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "kind": body.kind,
+        "text": body.text.strip(),
+        "source": "iphone",
+        "device": name or device_id,
+        "session": body.session,
+        "actions": [a.model_dump(exclude_none=True) for a in body.actions],
+        "decks": [d.model_dump(exclude_none=True) for d in body.decks],
+    }
+    target = live_feedback_file()
+    with _live_lock:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with target.open("a", encoding="utf-8") as out:
+            out.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {"received": True, "kind": body.kind}

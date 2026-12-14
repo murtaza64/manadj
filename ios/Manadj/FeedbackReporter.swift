@@ -13,6 +13,8 @@ import ManadjAudio
     #endif
     @Published var deliveryStatus: String?
     @Published var reportGeneration = UUID()
+    /// #598: continuous live phrases; independent of the report draft and of close().
+    let live = LivePhraseStream()
     func receivedReport() {
         stopVoice(transcribe: false); recognition?.cancel(); recognition = nil
         if let voiceURL { try? FileManager.default.removeItem(at: voiceURL) }
@@ -143,6 +145,7 @@ struct LiveFeedbackToolbar: View {
                     if session.recording { model.noteFeedbackAction("feedback-voice-stop"); session.stopVoice() }
                     else { Task { await session.startVoice(directory: model.feedbackQueueRoot.appendingPathComponent("voice-drafts"), audio: model.audio); if session.recording { model.noteFeedbackAction("feedback-voice-start") } } }
                 }.buttonStyle(PerformanceKeyStyle(color: Ink.danger, active: session.recording)).disabled(session.requestingMicrophone || session.sending).accessibilityIdentifier("feedback-rec")
+                LiveToggle(stream: session.live, model: model)
                 Button("REVIEW") { session.stopVoice(); session.mode = "USE APP"; session.reviewing = true }.buttonStyle(PerformanceKeyStyle(color: Ink.play)).accessibilityIdentifier("feedback-review-open")
                 Button { session.close() } label: { Image(systemName: "xmark") }
                     .buttonStyle(PerformanceKeyStyle(color: Ink.muted)).frame(width: 44)
@@ -177,6 +180,7 @@ struct FeedbackReporter: ViewModifier {
                 }
                 #endif
             }
+            .overlay(alignment: .top) { LivePhrasePill(stream: session.live).padding(.top, 4) }
             .overlay {
                 if session.active && !session.reviewing && session.mode != "USE APP" {
                     FeedbackLiveInk(session: session, targets: targets).ignoresSafeArea()
@@ -263,5 +267,183 @@ private struct FeedbackLiveInk: View {
                 current = []
             })
         }.accessibilityLabel("Feedback " + session.mode.lowercased() + " mode. After marking, normal controls resume.")
+    }
+}
+
+/// #598: talk while DJing. On-device speech recognition runs continuously, mixed
+/// with deck audio; each phrase is sent to the paired desktop after a short pause,
+/// with the last ~20 s of actions. Nothing leaves the phone except phrase text and
+/// that context, and only to the paired desktop.
+@MainActor final class LivePhraseStream: ObservableObject {
+    @Published private(set) var active = false
+    @Published private(set) var partial = ""
+    @Published private(set) var lastSent: String?
+    @Published private(set) var sent = 0
+    @Published private(set) var problem: String?
+    static let pause: Duration = .milliseconds(1600)
+    private let engine = AVAudioEngine()
+    private var request: SFSpeechAudioBufferRecognitionRequest? { didSet { box.set(request) } }
+    private let box = LiveRequestBox()
+    private var task: SFSpeechRecognitionTask?
+    private var recognizer: SFSpeechRecognizer?
+    private var settle: Task<Void, Never>?
+    private var session = UUID().uuidString
+    private var send: ((String, String, String) async throws -> Void)?
+    private weak var audio: NativeAudio?
+    private var previousCategory: AVAudioSession.Category?
+    private var previousOptions: AVAudioSession.CategoryOptions = []
+
+    func start(audio: NativeAudio?, send: @escaping (_ kind: String, _ text: String, _ session: String) async throws -> Void) async {
+        guard !active else { return }
+        problem = nil
+        guard await AVAudioApplication.requestRecordPermission() else {
+            problem = "Microphone access is off. Enable it in iOS Settings."; return
+        }
+        let status = await withCheckedContinuation { continuation in
+            SFSpeechRecognizer.requestAuthorization { @Sendable status in continuation.resume(returning: status) }
+        }
+        guard status == .authorized, let recognizer = SFSpeechRecognizer(), recognizer.supportsOnDeviceRecognition else {
+            problem = "On-device speech recognition is unavailable, so LIVE stays off. No audio was sent anywhere."; return
+        }
+        self.recognizer = recognizer; self.send = send; self.audio = audio
+        session = UUID().uuidString; sent = 0; lastSent = nil; partial = ""
+        do {
+            let audioSession = AVAudioSession.sharedInstance()
+            previousCategory = audioSession.category; previousOptions = audioSession.categoryOptions
+            audio?.feedbackNarration = true
+            var options: AVAudioSession.CategoryOptions = [.mixWithOthers, .allowBluetoothA2DP]
+            if audioSession.currentRoute.outputs.contains(where: { $0.portType == .builtInSpeaker }) { options.insert(.defaultToSpeaker) }
+            try audioSession.setCategory(.playAndRecord, mode: .default, options: options)
+            try audioSession.setActive(true)
+            let input = engine.inputNode
+            input.removeTap(onBus: 0)
+            let box = self.box
+            // The tap runs on an audio thread: it touches only the locked request box.
+            input.installTap(onBus: 0, bufferSize: 2048, format: input.outputFormat(forBus: 0)) { @Sendable buffer, _ in
+                box.append(buffer)
+            }
+            engine.prepare()
+            try engine.start()
+            active = true
+            newRequest()
+            Task { try? await send("start", "", session) }
+        } catch {
+            problem = "LIVE did not start: " + error.localizedDescription
+            teardown()
+        }
+    }
+
+    func stop() {
+        guard active else { return }
+        commit()
+        let session = self.session, send = self.send
+        Task { try? await send?("end", "", session) }
+        teardown()
+    }
+
+    private func teardown() {
+        settle?.cancel(); settle = nil
+        task?.cancel(); task = nil
+        request?.endAudio(); request = nil
+        engine.inputNode.removeTap(onBus: 0)
+        if engine.isRunning { engine.stop() }
+        active = false; partial = ""
+        audio?.feedbackNarration = false; audio = nil
+        if let category = previousCategory {
+            try? AVAudioSession.sharedInstance().setCategory(category, mode: .default, options: previousOptions)
+        }
+        previousCategory = nil
+    }
+
+    /// One recognition task per phrase keeps each task short and its text independent.
+    private func newRequest() {
+        guard active, let recognizer else { return }
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+        self.request = request
+        let id = ObjectIdentifier(request)
+        task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
+            let text = result?.bestTranscription.formattedString
+            let final = result?.isFinal ?? false
+            let failed = error != nil
+            Task { @MainActor in
+                guard let self, self.request.map(ObjectIdentifier.init) == id else { return }
+                if let text, !text.isEmpty { self.partial = text; self.waitForPause() }
+                if final { self.commit() } else if failed && self.partial.isEmpty { self.task = nil; self.newRequest() }
+            }
+        }
+    }
+
+    private func waitForPause() {
+        settle?.cancel()
+        settle = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.pause)
+            guard !Task.isCancelled else { return }
+            self?.commit()
+        }
+    }
+
+    private func commit() {
+        settle?.cancel(); settle = nil
+        let phrase = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        partial = ""
+        let old = task; task = nil
+        request?.endAudio(); request = nil
+        old?.cancel()
+        if !phrase.isEmpty, let send {
+            let session = self.session
+            Task { @MainActor [weak self] in
+                do { try await send("feedback", phrase, session); self?.sent += 1; self?.lastSent = phrase; self?.problem = nil }
+                catch { self?.problem = "Not delivered: " + error.localizedDescription }
+            }
+        }
+        newRequest()
+    }
+}
+
+/// Compact status while LIVE runs, visible even with the feedback toolbar closed.
+struct LivePhrasePill: View {
+    @ObservedObject var stream: LivePhraseStream
+    var body: some View {
+        if stream.active || stream.problem != nil {
+            Button { if stream.active { stream.stop() } } label: {
+                HStack(spacing: 5) {
+                    Circle().fill(stream.active ? Ink.danger : Ink.muted).frame(width: 7, height: 7)
+                    Text(stream.active ? (stream.partial.isEmpty ? "LIVE · \(stream.sent) sent" : stream.partial) : (stream.problem ?? ""))
+                        .font(Ink.font(10, bold: true)).lineLimit(1).truncationMode(.head)
+                }.padding(.horizontal, 8).frame(maxWidth: 260, minHeight: 28)
+                    .background(Ink.crust.opacity(0.94), in: Capsule())
+            }.buttonStyle(.plain)
+                .accessibilityLabel(stream.active ? "Live feedback on, \(stream.sent) phrases sent. Tap to stop." : (stream.problem ?? "Live feedback"))
+                .accessibilityIdentifier("feedback-live-pill")
+        }
+    }
+}
+
+/// Hands audio buffers from the input tap's thread to the current recognition request.
+final class LiveRequestBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    func set(_ request: SFSpeechAudioBufferRecognitionRequest?) { lock.lock(); self.request = request; lock.unlock() }
+    func append(_ buffer: AVAudioPCMBuffer) { lock.lock(); let current = request; lock.unlock(); current?.append(buffer) }
+}
+
+struct LiveToggle: View {
+    @ObservedObject var stream: LivePhraseStream
+    @ObservedObject var model: AppModel
+    var body: some View {
+        Button(stream.active ? "■ LIVE" : "LIVE") {
+            if stream.active { stream.stop(); model.noteFeedbackAction("feedback-live-stop"); return }
+            Task {
+                await stream.start(audio: model.audio) { kind, text, session in
+                    try await model.sendLiveFeedback(kind: kind, text: text, session: session)
+                }
+                if stream.active { model.noteFeedbackAction("feedback-live-start") }
+            }
+        }.buttonStyle(PerformanceKeyStyle(color: Ink.danger, active: stream.active))
+            .accessibilityLabel(stream.active ? "Stop live feedback" : "Start live feedback: talk while you DJ")
+            .accessibilityIdentifier("feedback-live")
     }
 }
