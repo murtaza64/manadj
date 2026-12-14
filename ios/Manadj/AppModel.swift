@@ -54,7 +54,10 @@ struct DeckViewState {
     var waveform: PreviewWaveform?
     var waveformNotice: String?
     var engine = MDJDeck()
-    var loading = false
+    var pendingTrack: LibraryTrack?
+    var loading = false {
+        didSet { if !loading { pendingTrack = nil } }
+    }
 }
 
 @MainActor final class DeckPositionReadout: ObservableObject {
@@ -655,13 +658,16 @@ struct DeckViewState {
         let previousLoad = audio.state(deck).load
         deckLoads[deck]?.cancel()
         let loadID = UUID(); deckLoadIDs[deck] = loadID
+        decks[deck].pendingTrack = track
         decks[deck].loading = true
+        let source = connection
         deckLoads[deck] = Task {
             defer { if deckLoadIDs[deck] == loadID { decks[deck].loading = false; deckLoads[deck] = nil } }
             do {
-                let url = try await repository.audio(track, connection: connection)
+                let url = try await repository.audio(track, connection: source)
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
+                if !downloaded.contains(track.id) { downloaded.insert(track.id) }
                 let duration = try await audio.load(url, deck: deck, libraryTrackID: track.id, title: track.title)
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
@@ -679,6 +685,7 @@ struct DeckViewState {
                 decks[deck].waveformNotice = "Loading full waveform"
                 // Audio readiness and its haptic do not wait on remote detail.
                 decks[deck].loading = false
+                noteFeedbackAction("load-ready", deck: deck, value: Double(track.id))
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 do {
                     let detail: PreviewWaveform
@@ -702,7 +709,12 @@ struct DeckViewState {
                 downloaded = ids
             } catch {
                 guard !Task.isCancelled, deckLoadIDs[deck] == loadID else { return }
-                loadFailed(error, deck: deck, previousLoad: previousLoad)
+                noteFeedbackAction("load-failed", deck: deck, value: Double(track.id))
+                let reason: String
+                if error is URLError, !downloaded.contains(track.id) {
+                    reason = "Desktop unreachable. Open Sync → Search and pair using the Mac’s hostname, or filter by On Phone."
+                } else { reason = error.localizedDescription }
+                loadFailed(AppFailure("Deck \(Ink.deckName(deck)) · \(track.title)\n\(reason)"), deck: deck, previousLoad: previousLoad)
             }
         }
         return true
@@ -712,6 +724,7 @@ struct DeckViewState {
         let previousLoad = audio.state(deck).load
         deckLoads[deck]?.cancel()
         let loadID = UUID(); deckLoadIDs[deck] = loadID
+        decks[deck].pendingTrack = nil
         decks[deck].loading = true
         deckLoads[deck] = Task {
             defer { if deckLoadIDs[deck] == loadID { decks[deck].loading = false; deckLoads[deck] = nil } }

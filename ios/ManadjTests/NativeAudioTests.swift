@@ -718,14 +718,49 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertFalse(model.decks[0].loading)
         XCTAssertTrue(model.load(cached, deck: 0), model.error ?? "Load refused without a reason")
         XCTAssertTrue(model.decks[0].loading)
+        XCTAssertEqual(model.decks[0].pendingTrack?.id, cached.id)
         XCTAssertTrue(model.load(cached, deck: 0), "A new request replaces the in-flight load")
         for _ in 0..<150 {
             if !model.decks[0].loading { break }
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTAssertFalse(model.decks[0].loading)
+        XCTAssertNil(model.decks[0].pendingTrack)
         XCTAssertEqual(model.decks[0].track?.id, cached.id)
         XCTAssertTrue(model.audio?.state(0).ready == true)
+    }
+    @MainActor func testFailedDownloadKeepsPreviousTrackAndClearsProgress() async throws {
+        let root = try XCTUnwrap(AppModel.makeLibraryUIFixture())
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = AppModel(storageRoot: root)
+        for _ in 0..<150 {
+            if model.downloaded.contains(1) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let tracks = try XCTUnwrap(model.snapshot).tracks
+        let local = try XCTUnwrap(tracks.first { $0.id == 1 })
+        let missing = try XCTUnwrap(tracks.first { $0.id == 2 })
+        XCTAssertTrue(model.load(local, deck: 0))
+        for _ in 0..<150 {
+            if !model.decks[0].loading { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertEqual(model.decks[0].track?.id, local.id)
+        let token = model.audio?.state(0).load
+        model.useLocalLiveTestConnection(try DesktopConnection(url: XCTUnwrap(URL(string: "http://127.0.0.1:1"))))
+        XCTAssertTrue(model.load(missing, deck: 0))
+        XCTAssertEqual(model.decks[0].pendingTrack?.id, missing.id)
+        for _ in 0..<600 {
+            if !model.decks[0].loading { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(model.decks[0].pendingTrack)
+        XCTAssertFalse(model.downloaded.contains(missing.id))
+        XCTAssertEqual(model.decks[0].track?.id, local.id)
+        XCTAssertEqual(model.audio?.state(0).load, token)
+        XCTAssertTrue(model.audio?.state(0).ready == true)
+        XCTAssertTrue(model.error?.contains(missing.title) == true)
+        XCTAssertEqual(model.feedbackActions.last?["action"] as? String, "load-failed")
     }
     @MainActor func testOverlappingDifferentTrackLoadsKeepLastSelection() async throws {
         let root = try XCTUnwrap(AppModel.makePerformanceUIFixture())
@@ -741,6 +776,7 @@ final class NativeAudioTests: XCTestCase {
         XCTAssertTrue(model.load(first, deck: 0))
         XCTAssertTrue(model.decks[0].loading)
         XCTAssertTrue(model.load(last, deck: 0), "Different-track replacement must not be refused")
+        XCTAssertEqual(model.decks[0].pendingTrack?.id, last.id)
         for _ in 0..<300 {
             if !model.decks[0].loading && model.decks[0].waveform != nil { break }
             try await Task.sleep(for: .milliseconds(20))

@@ -235,7 +235,15 @@ struct WorkspaceView: View {
     private func detailWave(_ index: Int, vertical: Bool = false) -> some View {
         let deck = model.decks[index]
         return PerformanceWave(index: index, vertical: vertical)
-            .overlay { if deck.duration == 0 { Text("\(Ink.deckName(index)) · no track").font(Ink.font(11)).foregroundStyle(Ink.muted) }
+            .overlay {
+                if let pending = deck.pendingTrack {
+                    let action = model.downloaded.contains(pending.id) ? "Loading" : "Downloading"
+                    HStack(spacing: 5) {
+                        ProgressView().controlSize(.small).tint(Ink.decks[index])
+                        Text(action + " · " + pending.title).font(Ink.font(11, bold: true)).lineLimit(1)
+                    }.padding(6).background(Ink.crust.opacity(0.94), in: Capsule())
+                        .allowsHitTesting(false)
+                } else if deck.duration == 0 { Text("\(Ink.deckName(index)) · no track").font(Ink.font(11)).foregroundStyle(Ink.muted) }
                 else if let notice = deck.waveformNotice { Text(notice).font(Ink.font(9)).foregroundStyle(Ink.muted).padding(4) } }
             .accessibilityLabel("\(Ink.deckName(index)) detail wave").feedbackTarget("Deck \(Ink.deckName(index)) waveform")
     }

@@ -112,7 +112,10 @@ public final class SyncClient: Sendable {
     /// URLSession streams to disk, never holds a whole audio download in Swift memory.
     public func downloadAudio(_ id: Int, to target: URL, expectedBytes: Int64? = nil, expectedRevision: String? = nil) async throws {
         guard id > 0 else { throw SyncError("Invalid track identity") }
-        let (temporary, response) = try await session.download(for: connection.request(path: "/tracks/\(id)/audio"))
+        var request = try connection.request(path: "/tracks/\(id)/audio")
+        // Limit idle time, not the length of a healthy transfer.
+        request.timeoutInterval = 10
+        let (temporary, response) = try await session.download(for: request)
         defer { try? FileManager.default.removeItem(at: temporary) }
         try check(response)
         if let expectedRevision {

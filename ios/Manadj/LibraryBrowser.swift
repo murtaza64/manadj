@@ -334,7 +334,14 @@ struct LibraryBrowser: View {
                         Text(track.artist?.isEmpty == false ? track.artist! : "Unknown artist").font(Ink.font(11)).foregroundStyle(Ink.muted).lineLimit(1)
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     HStack(spacing: 2) { ForEach(matchedDecks, id: \.self) { deck in Text(Ink.deckName(deck)).font(Ink.font(9, bold: true)).foregroundStyle(Ink.decks[deck]) } }
-                    Image(systemName: downloaded ? "checkmark.circle.fill" : "icloud.and.arrow.down").font(.system(size: 11)).foregroundStyle(downloaded ? Ink.play : Ink.muted).accessibilityLabel(downloaded ? "Downloaded" : "Download required")
+                    if !downloaded {
+                        if model.decks.contains(where: { $0.pendingTrack?.id == track.id }) {
+                            ProgressView().controlSize(.small).tint(Ink.accent).accessibilityLabel("Downloading")
+                        } else {
+                            Image(systemName: "arrow.down.circle").font(.system(size: 15))
+                                .foregroundStyle(Ink.muted).accessibilityLabel("Download required")
+                        }
+                    }
                 }
                 HStack(spacing: 6) {
                     if let waveform, !waveform.peaks.isEmpty {
