@@ -92,8 +92,13 @@ struct DeckViewState {
     @Published var recordings: [URL] = []
     @Published var loadTarget = 0
     @Published var crossfade = 0.0
-    @Published var quantize = false
-    @Published var heardTiming = false
+    @Published var quantize = UserDefaults.standard.bool(forKey: "timing.quantize") {
+        didSet { UserDefaults.standard.set(quantize, forKey: "timing.quantize") }
+    }
+    /// Heard timing is on unless the user turned it off (headphone/Bluetooth routes add audible delay).
+    @Published var heardTiming = UserDefaults.standard.object(forKey: "timing.heard") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(heardTiming, forKey: "timing.heard") }
+    }
     @Published private(set) var customDelay: Double?
     private var delayKey: String? {
         AVAudioSession.sharedInstance().currentRoute.outputs.first.map { "heard.ms." + $0.uid }
