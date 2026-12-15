@@ -90,16 +90,23 @@ struct LibraryPreviewWave: View {
     let revision: Int
     @Environment(\.displayScale) private var scale
     @State private var raster: UIImage?
-    private var key: String { "\(track.id)|\(track.previewRev ?? "")|\(revision)|\(scale)|\(styleJSON ?? "default")" }
+    private var key: String { BrowserPreviewRaster.key(track: track, revision: revision, scale: scale, json: styleJSON) }
     var body: some View {
         ZStack {
             if waveform.nBands != 8 || waveform.bandFrames == 0 {
                 WaveformView(waveform: waveform, color: Ink.accent, background: .clear)
                     .accessibilityLabel("Peak preview, spectral data unavailable")
-            } else if let raster { Image(uiImage: raster).resizable().interpolation(.none) }
+            } else if let image = raster ?? BrowserPreviewRaster.shared.cached(key) { Image(uiImage: image).resizable().interpolation(.none) }
             Canvas { context, size in drawCues(context: context, size: size) }
         }.frame(width: 110, height: 19)
-            .task(id: key) { raster = BrowserPreviewRaster.shared.image(key: key, wave: waveform, json: styleJSON, scale: scale) }
+            .task(id: key) {
+                let key = key
+                if let hit = BrowserPreviewRaster.shared.cached(key) { raster = hit; return }
+                raster = nil
+                let (wave, json, scale) = (waveform, styleJSON, scale)
+                let image = await Task.detached(priority: .userInitiated) { BrowserPreviewRaster.shared.image(key: key, wave: wave, json: json, scale: scale) }.value
+                if !Task.isCancelled { raster = image }
+            }
             .accessibilityLabel(waveform.nBands == 8 && waveform.bandFrames > 0 ? "Spectral track preview and saved hotcues" : "Peak track preview and saved hotcues, spectral data unavailable")
     }
     private func cueColor(slot: Int, hex: String?) -> Color {
@@ -122,17 +129,52 @@ struct LibraryPreviewWave: View {
     }
 }
 
-@MainActor final class BrowserPreviewRaster {
+/// Rendered row previews. Rendering happens off the main thread; results are kept in memory
+/// and as PNGs in Caches, so scrolling and relaunching reuse them instead of redrawing.
+final class BrowserPreviewRaster: @unchecked Sendable {
     static let shared = BrowserPreviewRaster()
     private let cache = NSCache<NSString, UIImage>()
-    private init() { cache.countLimit = 128; cache.totalCostLimit = 8 * 1024 * 1024 }
+    private let styles = NSCache<NSString, StyleBox>()
+    private let directory: URL? = {
+        guard let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let dir = base.appendingPathComponent("preview-raster-v1", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+    private final class StyleBox { let style: ManadjCore.BrowserPreviewStyle; init(_ s: ManadjCore.BrowserPreviewStyle) { style = s } }
+    private init() { cache.countLimit = 3000; cache.totalCostLimit = 64 * 1024 * 1024 }
+    /// FNV-1a: stable across launches (Swift's Hasher is seeded per process).
+    private static func digest(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100000001b3 }
+        return String(hash, radix: 16)
+    }
+    static func key(track: ManadjCore.LibraryTrack, revision: Int, scale: CGFloat, json: String?) -> String {
+        "\(track.id)|\(track.previewRev ?? "")|\(revision)|\(scale)|\(digest(json ?? "default"))"
+    }
+    private func cost(_ image: UIImage) -> Int { Int(image.size.width * image.size.height * image.scale * image.scale * 4) }
+    /// Memory only: cheap enough to call while laying out a row.
+    func cached(_ key: String) -> UIImage? { cache.object(forKey: key as NSString) }
+    /// Disk, then render. Call off the main thread.
     func image(key: String, wave: ManadjCore.PreviewWaveform, json: String?, scale: CGFloat) -> UIImage {
         if let image = cache.object(forKey: key as NSString) { return image }
+        let file = directory?.appendingPathComponent(Self.digest(key) + ".png")
+        if let file, let data = try? Data(contentsOf: file), let image = UIImage(data: data, scale: max(1, scale)) {
+            cache.setObject(image, forKey: key as NSString, cost: cost(image)); return image
+        }
+        let image = render(wave: wave, json: json, scale: scale)
+        cache.setObject(image, forKey: key as NSString, cost: cost(image))
+        if let file, let data = image.pngData() { try? data.write(to: file, options: .atomic) }
+        return image
+    }
+    private func render(wave: ManadjCore.PreviewWaveform, json: String?, scale: CGFloat) -> UIImage {
         let scale = max(1, scale), width = 110, height = 19
-        let style = ManadjCore.BrowserPreviewStyle(json: json)
+        let styleKey = (json ?? "default") as NSString
+        let style: ManadjCore.BrowserPreviewStyle
+        if let box = styles.object(forKey: styleKey) { style = box.style } else { style = ManadjCore.BrowserPreviewStyle(json: json); styles.setObject(StyleBox(style), forKey: styleKey) }
         let columns = style.columns(wave, count: Int(CGFloat(width) * scale))
         let format = UIGraphicsImageRendererFormat(); format.scale = scale; format.opaque = false
-        let image = UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { renderer in
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).image { renderer in
             let c = renderer.cgContext; c.setShouldAntialias(false); c.setLineWidth(1 / scale)
             for (x, groups) in columns.enumerated() {
                 for value in groups.sorted(by: >) where value > 0.002 {
@@ -143,7 +185,5 @@ struct LibraryPreviewWave: View {
                 }
             }
         }
-        cache.setObject(image, forKey: key as NSString, cost: Int(image.size.width * image.size.height * scale * scale * 4))
-        return image
     }
 }
