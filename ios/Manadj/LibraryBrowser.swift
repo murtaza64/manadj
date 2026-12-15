@@ -101,6 +101,13 @@ struct LibraryBrowser: View {
                             .buttonStyle(LibraryChipStyle(active: followEnabled)).accessibilityValue(followEnabled ? "On" : "Off").accessibilityIdentifier("browse-follow")
                         Button { tagsOpen.toggle() } label: { Text(tags.isEmpty ? "TAGS" : "TAGS \(tags.count)") }
                             .buttonStyle(LibraryChipStyle(active: tagsOpen || !tags.isEmpty)).accessibilityIdentifier("browse-tags")
+                        // Sort sits beside the filters, not inside them; Play order only in a playlist.
+                        Menu {
+                            ForEach(SortColumn.allCases.filter { $0 != .playOrder || playlist != nil }, id: \.rawValue) { c in
+                                Button { sort = c } label: { if sort == c { Label(sortLabel(c), systemImage: "checkmark") } else { Text(sortLabel(c)) } }
+                            }
+                        } label: { Text(sortLabel(sort).uppercased()).lineLimit(1) }
+                            .buttonStyle(LibraryChipStyle(active: playlist != nil ? sort != .playOrder : sort != .dateAdded)).accessibilityLabel("Sort").accessibilityIdentifier("browse-sort")
                         Spacer(minLength: 0)
                         Button { model.sync() } label: { Image(systemName: "arrow.triangle.2.circlepath").frame(width: 44, height: 44) }.disabled(model.busy).accessibilityLabel("Sync library")
                     }.frame(height: 44)
@@ -125,7 +132,6 @@ struct LibraryBrowser: View {
                     if filtersOpen {
                         ScrollView(.horizontal, showsIndicators: true) {
                             HStack(spacing: 6) {
-                                Menu(sort.rawValue.uppercased()) { ForEach(SortColumn.allCases, id: \.rawValue) { c in Button(c.rawValue) { sort = c } } }.buttonStyle(LibraryChipStyle())
                                 Button("ON PHONE") { downloadedOnly.toggle() }.buttonStyle(LibraryChipStyle(active: downloadedOnly))
                                 Button(bpmCenter.map { String(format: "BPM %.0f ±6", $0) } ?? "BPM ≈ SELECTED") {
                                     if bpmCenter != nil { bpmCenter = nil } else { bpmCenter = model.snapshot?.tracks.first { $0.id == selectedTrack }?.bpm }
@@ -207,7 +213,8 @@ struct LibraryBrowser: View {
             .onAppear {
                 guard !restored else { return }
                 restored = true
-                if let saved = BrowserSource(key: savedSource) { source = saved }
+                // Restore through navigate so a playlist opens in Play order, as when picked by hand.
+                if let saved = BrowserSource(key: savedSource), saved != source { navigate(saved) }
                 followEnabled = savedFollow
             }
             .onChange(of: source) { _, value in if restored { savedSource = value.key } }
@@ -266,6 +273,13 @@ struct LibraryBrowser: View {
                     }
                 }.listStyle(.plain).scrollContentBackground(.hidden)
             }.background(Ink.base)
+        }
+        private func sortLabel(_ c: SortColumn) -> String {
+            switch c {
+            case .playOrder: return "Order"
+            case .dateAdded: return "Added"
+            default: return c.rawValue.capitalized
+            }
         }
         private func navigate(_ node: BrowserSource) {
             source = node
