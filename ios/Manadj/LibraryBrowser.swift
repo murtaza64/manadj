@@ -23,6 +23,13 @@ struct LibraryBrowser: View {
     @State private var bpmCenter: Double? = nil
     @State private var energy = 0
     @State private var followEnabled = false
+    // Browse state survives closing the drawer and relaunching (#600): source, Follow and the top visible row.
+    @AppStorage("browse.source") private var savedSource = "collection"
+    @AppStorage("browse.follow") private var savedFollow = false
+    @AppStorage("browse.top") private var savedTop = ""
+    @State private var topRow: LibraryTrack.ID?
+    @State private var restored = false
+    @State private var scrollRestorePending = true
     @State private var tagsOpen = false
     @State private var tagMatch: TagMatch = .any
     @State private var playlistMenu = false
@@ -184,7 +191,7 @@ struct LibraryBrowser: View {
                     .padding(.leading, 2).padding(.trailing, 8)
                     .overlay(alignment: .bottom) { Rectangle().fill(Ink.edge).frame(height: 0.5) }
                     .contextMenu { if let bpm = track.bpm { Button("Match BPM ±6") { bpmCenter = bpm; filtersOpen = true } }; ForEach(0..<4) { index in Button("Load deck \(Ink.deckName(index))") { if model.load(track, deck: index) { searchFocused = false } } } }
-                } } }.scrollDismissesKeyboard(.interactively)
+                } }.scrollTargetLayout() }.scrollPosition(id: $topRow, anchor: .top).scrollDismissesKeyboard(.interactively)
                     .overlay(alignment: .topLeading) {
                         BrowserTopPull(changed: onDrawerPull, ended: onDrawerRelease, diagnostic: { panDiagnostic = $0 })
                             .frame(width: 1, height: 1).allowsHitTesting(false)
@@ -197,6 +204,15 @@ struct LibraryBrowser: View {
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardOpen = true }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardOpen = false }
             .task(id: taskId) { await filter() }
+            .onAppear {
+                guard !restored else { return }
+                restored = true
+                if let saved = BrowserSource(key: savedSource) { source = saved }
+                followEnabled = savedFollow
+            }
+            .onChange(of: source) { _, value in if restored { savedSource = value.key } }
+            .onChange(of: followEnabled) { _, value in if restored { savedFollow = value } }
+            .onChange(of: topRow) { _, id in if let id, !scrollRestorePending { savedTop = source.key + "|" + String(describing: id) } }
             .sheet(isPresented: $categoryMenu) { categoryPicker }
             .onChange(of: model.error) { _, error in
                 if error == nil && restoreSearchAfterError {
@@ -240,8 +256,13 @@ struct LibraryBrowser: View {
                     Button("All tracks") { navigate(.collection); playlistMenu = false }.listRowBackground(Ink.base).accessibilityIdentifier("source-collection")
                     ForEach((model.snapshot?.playlists ?? []).filter { playlistSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(playlistSearch) }.sorted { $0.displayOrder < $1.displayOrder }) { playlist in
                         Button { navigate(.playlist(playlist.id)); playlistMenu = false } label: {
-                            HStack { Text(playlist.name); Spacer(); Text("\(playlist.trackIds.count)").foregroundStyle(Ink.muted); Image(systemName: "chevron.right") }.font(Ink.font(13)).frame(minHeight: 44)
-                        }.listRowBackground(Ink.base).accessibilityIdentifier("source-playlist-\(playlist.id)").accessibilityValue("\(playlist.trackIds.count) tracks")
+                            // Denser rows with the playlist's own color (#600).
+                            HStack(spacing: 8) {
+                                RoundedRectangle(cornerRadius: 2).fill(parseHexColor(playlist.color).map { Color(hex: Int($0)) } ?? Ink.edge).frame(width: 4, height: 22)
+                                Text(playlist.name).lineLimit(1); Spacer(minLength: 6)
+                                Text("\(playlist.trackIds.count)").foregroundStyle(Ink.muted); Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Ink.muted)
+                            }.font(Ink.font(13)).frame(minHeight: 34)
+                        }.listRowBackground(Ink.base).listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 12)).accessibilityIdentifier("source-playlist-\(playlist.id)").accessibilityValue("\(playlist.trackIds.count) tracks")
                     }
                 }.listStyle(.plain).scrollContentBackground(.hidden)
             }.background(Ink.base)
@@ -299,6 +320,13 @@ struct LibraryBrowser: View {
             }.value
             guard !Task.isCancelled else { return }
             filteredRows = result.0; followLabels = result.1; followMatches = result.2; filtering = false
+            if scrollRestorePending && restored && (source.key == savedSource || BrowserSource(key: savedSource) == nil) {
+                scrollRestorePending = false
+                let parts = savedTop.split(separator: "|", maxSplits: 1).map(String.init)
+                if parts.count == 2, parts[0] == source.key, let row = result.0.first(where: { String(describing: $0.id) == parts[1] }) {
+                    topRow = row.id
+                }
+            }
         }
     }
 
@@ -367,6 +395,19 @@ struct LibraryBrowser: View {
         case root, collection, playlists, playlist(Int), tags, category(Int), tag(Int)
         var isContainer: Bool {
             switch self { case .root, .playlists, .tags, .category: return true; default: return false }
+        }
+        init?(key: String) {
+            let parts = key.split(separator: "-", maxSplits: 1).map(String.init)
+            switch (parts.first ?? "", parts.count > 1 ? Int(parts[1]) : nil) {
+            case ("root", nil): self = .root
+            case ("collection", nil): self = .collection
+            case ("playlists", nil): self = .playlists
+            case ("tags", nil): self = .tags
+            case ("playlist", let id?): self = .playlist(id)
+            case ("category", let id?): self = .category(id)
+            case ("tag", let id?): self = .tag(id)
+            default: return nil
+            }
         }
         var key: String {
             switch self {

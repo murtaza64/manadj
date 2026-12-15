@@ -325,9 +325,14 @@ struct WorkspaceView: View {
                             .buttonStyle(PerformanceKeyStyle(active: model.quantize))
                             .accessibilityValue(model.quantize ? "On" : "Off").feedbackTarget("Quantize")
                         Button { timingOpen = true } label: {
-                            Image(systemName: "slider.horizontal.3").font(.system(size: 15))
-                        }.buttonStyle(PerformanceKeyStyle(active: timingOpen)).frame(width: 44)
-                            .accessibilityLabel("Quantize settings").accessibilityIdentifier("quantize-settings")
+                            // Heard delay at a glance (#600); the popover still adjusts it.
+                            if model.heardTiming {
+                                Text("\(Int(model.delayMS))ms").font(Ink.font(10, bold: true)).lineLimit(1).minimumScaleFactor(0.6)
+                            } else {
+                                Image(systemName: "slider.horizontal.3").font(.system(size: 15))
+                            }
+                        }.buttonStyle(PerformanceKeyStyle(active: timingOpen)).frame(width: model.heardTiming ? 52 : 44)
+                            .accessibilityLabel("Quantize settings").accessibilityValue(model.heardTiming ? "Heard delay \(Int(model.delayMS)) milliseconds" : "Heard timing off").accessibilityIdentifier("quantize-settings")
                             .popover(isPresented: $timingOpen) { timingSettings }
                     }.overlay(Capsule().stroke(Ink.edge, lineWidth: 1).allowsHitTesting(false))
                     Button("XF") { xf.toggle(); if !xf { model.crossfade = 0; model.set(MDJCrossfade, 0, 0) } }.buttonStyle(PerformanceKeyStyle(active: xf)).frame(width: 44)

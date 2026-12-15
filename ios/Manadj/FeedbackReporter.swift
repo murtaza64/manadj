@@ -96,6 +96,18 @@ import ManadjAudio
         recorder?.stop(); recorder = nil; voiceEndedAt = Date(); recording = false; restorePlaybackSession()
         if transcribe, let voiceURL { Task { await transcribeLocal(voiceURL) } }
     }
+    private var transcriptCommitted = ""
+    private var transcriptSegment = ""
+    /// On-device recognition of a long file restarts its text after each pause: a result that does not
+    /// continue the current segment begins a new one, so keep the earlier segments instead of replacing them.
+    private func appendRecognized(_ text: String) {
+        let head = transcriptSegment.prefix(min(12, transcriptSegment.count))
+        if !transcriptSegment.isEmpty && !text.lowercased().hasPrefix(head.lowercased()) {
+            transcriptCommitted += (transcriptCommitted.isEmpty ? "" : " ") + transcriptSegment
+        }
+        transcriptSegment = text
+        transcript = transcriptCommitted.isEmpty ? text : transcriptCommitted + " " + text
+    }
     private func transcribeLocal(_ url: URL) async {
         let token = generation
         let status = await withCheckedContinuation { continuation in SFSpeechRecognizer.requestAuthorization { @Sendable status in continuation.resume(returning: status) } }
@@ -104,12 +116,13 @@ import ManadjAudio
             message = "Voice is saved locally. On-device transcription is unavailable; add text at review. No voice was sent to a speech service."; return
         }
         let request = SFSpeechURLRecognitionRequest(url: url); request.requiresOnDeviceRecognition = true
+        transcriptCommitted = ""; transcriptSegment = ""
         recognition = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let failure = error?.localizedDescription
             Task { @MainActor in
                 guard let self, self.generation == token, self.voiceURL == url, self.active, !self.recording else { return }
-                if let text { self.transcript = text }
+                if let text { self.appendRecognized(text) }
                 if let failure { self.message = "Voice stays local. Transcription failed: " + failure }
             }
         }
