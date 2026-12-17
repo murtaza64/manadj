@@ -26,18 +26,15 @@
  * authored window fades, recorded Routine choreography, and grace fades
  * all read from the same model the Conductor executes.
  */
+import { clipContentSegments, SEGMENT_MERGE_EPS_S, type ClipContentSegment } from './clipContentSegments';
 import { ROUTINE_ACCENT } from '../theme/routineColor';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { aContentSegments } from '../editor/mixModel';
-import { outgoingAutomationStart } from '../editor/pairBounds';
 import { DECK_COLORS } from '../theme/deckColors';
 import type { HotCue, Track } from '../types';
 import type { DecodedWaveform } from '../waveform/blob';
 import { useStyleSlot } from '../waveform/styleSlots';
 import { useWaveformBlob } from '../waveform/useWaveformBlob';
 import { cueCssColor } from '../hotcues/palette';
-import { traceDrawRuns } from '../routines/routineWaveRuns';
-import { routineSlotStateAt } from './routinePlan';
 import { getConductor, setFollowPlayback } from './conductorStore';
 import { WILL_RESTORE_COLOR, type AdjacencyFuture } from './dormancy';
 import { drawStyledWave, MINIMAP_BRIGHTNESS } from './ladderWaveStyle';
@@ -50,7 +47,6 @@ import {
 import { planColumnModulator } from './ladderPlanModulation';
 import {
   planStateAt,
-  incomingMotionSpans,
   type PlanDeck,
   type PlannedAdjacency,
   type PlannedEntry,
@@ -130,10 +126,31 @@ function scheduleClipDraw(fn: () => void): () => void {
   };
 }
 
+type LadderEntry = Pick<PlannedEntry, 'trackId' | 'deck' | 'entryMixSec' | 'exitMixSec' | 'graceFade'>;
+type LadderBand = Pick<PlannedAdjacency, 'kind' | 'mixStartSec' | 'mixEndSec' | 'tempoReturnEndSec'>;
+
+/** An edited timeline supplies its own runs, envelopes and transport.
+ * It must never arm or seek the pin-based Conductor. */
+export interface EditedLadder {
+  entries: LadderEntry[];
+  adjacencies: (LadderBand & { outDeck: PlanDeck; inDeck: PlanDeck })[];
+  routines: { mixStartSec: number; mixEndSec: number; slots: readonly number[] }[];
+  warnings: SetPlan['warnings'];
+  totalSec: number;
+  segments: ClipContentSegment[][];
+  levels: Partial<Record<PlanDeck, [number, number][]>>;
+  modulate: ((range: [number, number], width: number) => ReturnType<typeof planColumnModulator>)[];
+}
+type WaveSource = SetPlan | EditedLadder['modulate'][number];
 interface OverviewLadderProps {
   setId: number;
-  plan: SetPlan;
-  tracks: Map<number, Track>;
+  plan: SetPlan | EditedLadder;
+  tracks: ReadonlyMap<number, Pick<Track, 'title' | 'filename' | 'duration_secs'>>;
+  editorClock?: {
+    getMixTime: () => number;
+    getDetail: () => { left: number; center: number; right: number };
+    setFollow: (follow: boolean) => void;
+  };
   hotCuesByTrack: Map<number, HotCue[]>;
   /** The Conductor is active on THIS set (playhead + follow live). */
   conducting: boolean;
@@ -161,9 +178,12 @@ export const OverviewLadder = memo(function OverviewLadder({
   follow,
   onSeek,
   previewFutures,
+  editorClock,
 }: OverviewLadderProps) {
+  const setFollow = editorClock?.setFollow ?? setFollowPlayback;
   const outerRef = useRef<HTMLDivElement>(null);
   const innerRef = useRef<HTMLDivElement>(null);
+  const detailRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(
     () => getLadderView(setId)?.zoom ?? Math.max(1, plan.totalSec / DEFAULT_MAX_VISIBLE_S),
@@ -179,8 +199,8 @@ export const OverviewLadder = memo(function OverviewLadder({
   // Four-deck mode (sets #161): a second mirrored braid (C/D) exactly
   // when the plan allocates beyond A/B — i.e. Routine spans exist.
   const fourDeck =
-    plan.routines.length > 0 || plan.entries.some((e) => e.deck === 'C' || e.deck === 'D');
-  const decks: readonly PlanDeck[] = fourDeck ? ['A', 'B', 'C', 'D'] : ['A', 'B'];
+    !!editorClock || plan.routines.length > 0 || plan.entries.some((e) => e.deck === 'C' || e.deck === 'D');
+  const decks = useMemo<readonly PlanDeck[]>(() => fourDeck ? ['A', 'B', 'C', 'D'] : ['A', 'B'], [fourDeck]);
   const ladderH = fourDeck ? LANE_H * 4 + 8 : LADDER_H;
   // Physical lane order (C, A, B, D in four-deck mode).
   const laneTop = laneTopFor(fourDeck);
@@ -190,12 +210,12 @@ export const OverviewLadder = memo(function OverviewLadder({
   // window fades, recorded Routine choreography, grace fades, and hard
   // cuts all show as real levels. One-off per plan identity (~4000
   // samples over the whole mix; step-compressed before rendering).
-  const faderLevels = useMemo(() => sampleFaderLevels(plan, decks), [plan, fourDeck]); // eslint-disable-line react-hooks/exhaustive-deps
+  const faderLevels = useMemo(() => 'levels' in plan ? plan.levels : sampleFaderLevels(plan, decks), [plan, decks]);
 
   // Content runs per entry (#161): clips render the audio AS IT PLAYS —
   // jumps splice, loops repeat, leads/pauses go blank.
   const contentSegments = useMemo(
-    () => clipContentSegments(plan, (id) => tracks.get(id)?.duration_secs ?? Infinity),
+    () => 'segments' in plan ? plan.segments : clipContentSegments(plan, (id) => tracks.get(id)?.duration_secs ?? Infinity),
     [plan, tracks]
   );
 
@@ -234,7 +254,7 @@ export const OverviewLadder = memo(function OverviewLadder({
         const next = Math.min(maxZoom, Math.max(1, z * Math.exp(-e.deltaY * sensitivity)));
         if (next === z) return z;
         const rect = outer.getBoundingClientRect();
-        const conductor = getConductor();
+        const conductor = editorClock ?? getConductor();
         if (conducting && follow && conductor) {
           // Follow keeps the playhead put — zoom around it.
           const px = (conductor.getMixTime() / total) * inner.clientWidth;
@@ -252,7 +272,7 @@ export const OverviewLadder = memo(function OverviewLadder({
     };
     outer.addEventListener('wheel', onWheel, { passive: false });
     return () => outer.removeEventListener('wheel', onWheel);
-  }, [total, conducting, follow]);
+  }, [total, conducting, follow, editorClock]);
 
   // Apply the zoom anchor after the width change lands.
   useLayoutEffect(() => {
@@ -278,7 +298,7 @@ export const OverviewLadder = memo(function OverviewLadder({
         return;
       }
       if (performance.now() - lastAutoScrollAt.current > AUTO_SCROLL_WINDOW_MS) {
-        if (conducting && follow) setFollowPlayback(false);
+        if (conducting && follow) setFollow(false);
       }
     };
     const onScrollEnd = () => {
@@ -286,7 +306,7 @@ export const OverviewLadder = memo(function OverviewLadder({
       autoScrollTarget.current = null;
       // Native user input can interrupt a smooth pan before its destination.
       if (target !== null && Math.abs(outer.scrollLeft - target) > 1 && conducting && follow) {
-        setFollowPlayback(false);
+        setFollow(false);
       }
     };
     outer.addEventListener('scroll', onScroll);
@@ -295,7 +315,7 @@ export const OverviewLadder = memo(function OverviewLadder({
       outer.removeEventListener('scroll', onScroll);
       outer.removeEventListener('scrollend', onScrollEnd);
     };
-  }, [setId, zoom, conducting, follow]);
+  }, [setId, zoom, conducting, follow, setFollow]);
 
   // ── Playhead + follow auto-scroll (rAF, no React state per frame) ─────
   useEffect(() => {
@@ -305,9 +325,11 @@ export const OverviewLadder = memo(function OverviewLadder({
       lastMixTime.current = null;
       return;
     }
+    let lastCenter = NaN;
+    let lastWidth = NaN;
     let raf = 0;
     const frame = () => {
-      const conductor = getConductor();
+      const conductor = editorClock ?? getConductor();
       const outer = outerRef.current;
       const inner = innerRef.current;
       const el = playheadRef.current;
@@ -316,7 +338,23 @@ export const OverviewLadder = memo(function OverviewLadder({
         const px = (t / total) * inner.clientWidth;
         el.style.display = 'block';
         el.style.left = `${(t / total) * 100}%`;
-        if (follow) {
+        if (editorClock && detailRef.current) {
+          // Follow the detail viewport even with the transport stopped.
+          // Keep manual overview pans independent when follow is off.
+          const { left, center, right } = editorClock.getDetail();
+          const scale = inner.clientWidth / total;
+          const width = outer.clientWidth;
+          const target = center * scale - width / 2;
+          const box = detailRef.current;
+          box.style.left = `${left * scale}px`;
+          box.style.width = `${(right - left) * scale}px`;
+          if (follow && (target !== lastCenter || width !== lastWidth)) {
+            lastAutoScrollAt.current = performance.now();
+            outer.scrollLeft = target;
+          }
+          lastCenter = target;
+          lastWidth = width;
+        } else if (follow) {
           const viewX = px - outer.scrollLeft;
           const outerW = outer.clientWidth;
           const seeked =
@@ -354,7 +392,7 @@ export const OverviewLadder = memo(function OverviewLadder({
     };
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
-  }, [conducting, follow, total]);
+  }, [conducting, follow, total, editorClock]);
 
   const onClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -368,7 +406,6 @@ export const OverviewLadder = memo(function OverviewLadder({
         style={{
           overflowX: 'auto',
           overflowY: 'hidden',
-          scrollbarWidth: 'thin',
           position: 'relative',
           height: ladderH,
           borderBottom: '1px solid var(--surface0)',
@@ -392,8 +429,8 @@ export const OverviewLadder = memo(function OverviewLadder({
               adj={adj}
               total={total}
               future={previewFutures?.[i] ?? null}
-              outTop={laneTop[plan.entries[i]?.deck ?? 'A']}
-              inTop={laneTop[plan.entries[i + 1]?.deck ?? 'B']}
+              outTop={laneTop['outDeck' in adj ? adj.outDeck : plan.entries[i]?.deck ?? 'A']}
+              inTop={laneTop['inDeck' in adj ? adj.inDeck : plan.entries[i + 1]?.deck ?? 'B']}
             />
           ))}
           {/* Routine spans (sets #161): a full-height magenta band across
@@ -402,7 +439,7 @@ export const OverviewLadder = memo(function OverviewLadder({
           {plan.routines.map((r, i) => (
             <div
               key={`routine-${i}`}
-              title={`Pinned Routine — ${r.slots.length} cast slots replay as recorded across this span`}
+              title={`Routine · ${r.slots.length} tracks`}
               style={{
                 position: 'absolute',
                 top: 0,
@@ -491,7 +528,7 @@ export const OverviewLadder = memo(function OverviewLadder({
               key={`${entry.trackId}-${i}`}
               entry={entry}
               segments={contentSegments[i] ?? EMPTY_SEGMENTS}
-              plan={plan}
+              plan={'modulate' in plan ? plan.modulate[i] : plan}
               top={laneTop[entry.deck]}
               position={i + 1}
               track={tracks.get(entry.trackId)}
@@ -582,10 +619,22 @@ export const OverviewLadder = memo(function OverviewLadder({
                 }}
               />
             ))}
+          {editorClock && (
+            <div
+              ref={detailRef}
+              data-ladder-detail=""
+              style={{
+                position: 'absolute', top: 0, bottom: 0, pointerEvents: 'none', zIndex: 4,
+                boxShadow: 'inset 0 0 0 1px rgba(255,255,255,0.55)',
+                background: 'rgba(255,255,255,0.055)',
+              }}
+            />
+          )}
           {/* Conductor playhead (sets 05) — rAF-driven, hidden when idle.
               Machine orange (D6 registry): the Conductor's position. */}
           <div
             ref={playheadRef}
+            data-ladder-playhead=""
             style={{
               display: 'none',
               position: 'absolute',
@@ -626,8 +675,10 @@ export const OverviewLadder = memo(function OverviewLadder({
           manual pan/scroll, re-engaged by seeking or this button. */}
       {conducting && (
         <button
-          onClick={() => setFollowPlayback(!follow)}
-          title={follow ? 'Following playback — click to stop' : 'Follow playback'}
+          onClick={() => setFollow(!follow)}
+          title={editorClock
+            ? (follow ? 'Following detail view — click to stop' : 'Follow detail view')
+            : (follow ? 'Following playback — click to stop' : 'Follow playback')}
           style={{
             position: 'absolute',
             top: 4,
@@ -648,166 +699,6 @@ export const OverviewLadder = memo(function OverviewLadder({
     </div>
   );
 });
-
-/** One linear run of audible content inside a clip (#161): between
- * these, the artifact jumps (beat jumps, stabs, loop-collapsed repeats),
- * pauses, or sits in a silent lead — rendered blank, exactly as it will
- * play. */
-export interface ClipContentSegment {
-  mixStart: number;
-  mixEnd: number;
-  trackStart: number;
-  trackEnd: number;
-}
-
-const SEGMENT_MERGE_EPS_S = 1e-6;
-
-function pushRun(out: ClipContentSegment[], seg: ClipContentSegment): void {
-  if (seg.mixEnd - seg.mixStart <= 1e-6) return;
-  const prev = out[out.length - 1];
-  // A continuous position is not enough: merging unequal rates moves
-  // waveform features and cues away from their playback instants.
-  if (
-    prev &&
-    Math.abs(prev.mixEnd - seg.mixStart) < 1e-6 &&
-    Math.abs(prev.trackEnd - seg.trackStart) < SEGMENT_MERGE_EPS_S &&
-    Math.abs(
-      (prev.trackEnd - prev.trackStart) / (prev.mixEnd - prev.mixStart) -
-      (seg.trackEnd - seg.trackStart) / (seg.mixEnd - seg.mixStart)
-    ) < 1e-6
-  ) {
-    prev.mixEnd = seg.mixEnd;
-    prev.trackEnd = seg.trackEnd;
-    return;
-  }
-  out.push(seg);
-}
-
-/**
- * Per-entry audible content runs (#161): the ladder renders the audio AS
- * IT WILL PLAY — repeated sections drawn repeated, skipped audio skipped,
- * silent leads/pauses blank. Windowed entries take the transition model's
- * own piecewise walks (incoming and outgoing, jump-expanded); Routine entries
- * take their slot trace's moving runs; everything else is one linear
- * strip.
- */
-export function clipContentSegments(
-  plan: SetPlan,
-  durOf: (trackId: number) => number
-): ClipContentSegment[][] {
-  return plan.entries.map((entry, i) => {
-    const out: ClipContentSegment[] = [];
-    const span = entry.exitMixSec - entry.entryMixSec;
-    if (span <= 0) return out;
-
-    const exitAdj = plan.adjacencies[i];
-    const exitWindow = exitAdj && (exitAdj.kind === 'transition' || exitAdj.kind === 'take') &&
-      exitAdj.transition.jumpsA?.length ? exitAdj : null;
-    const appendTail = (mixStart: number, trackStart: number) => {
-      const soloEnd = Math.min(entry.exitMixSec, exitWindow?.mixStartSec ?? entry.exitMixSec);
-      pushRun(out, {
-        mixStart,
-        mixEnd: soloEnd,
-        trackStart,
-        trackEnd: exitWindow && soloEnd === exitWindow.mixStartSec
-          ? exitWindow.transition.startSec : entry.exitSec,
-      });
-      if (!exitWindow) return;
-      // The outgoing walk uses authored elapsed time, not its jumped exit position.
-      const tr = exitWindow.transition;
-      const rate = exitWindow.rateOutgoing;
-      for (const s of aContentSegments(tr, durOf(entry.trackId))) {
-        const g0 = exitWindow.mixStartSec + (s.mixStartSec - tr.startSec) / rate;
-        const g1 = exitWindow.mixStartSec + (s.mixEndSec - tr.startSec) / rate;
-        const start = Math.max(mixStart, exitWindow.mixStartSec, g0);
-        const end = Math.min(entry.exitMixSec, g1);
-        pushRun(out, {
-          mixStart: start,
-          mixEnd: end,
-          trackStart: s.bStartSec + (start - g0) * rate,
-          trackEnd: s.bStartSec + (end - g0) * rate,
-        });
-      }
-    };
-
-    // Routine slot? Its trace IS the playback (runs between jumps/pauses).
-    const routine = plan.routines.find(
-      (r) => i >= r.startEntryIndex && i < r.startEntryIndex + r.slots.length
-    );
-    const slot = routine?.slots[i - routine.startEntryIndex];
-    if (routine && slot && slot.deck !== null) {
-      const spb = routine.secPerBeat;
-      // Head plays from its own entry up to the span open (linear).
-      if (entry.entryMixSec < routine.mixStartSec) {
-        pushRun(out, {
-          mixStart: entry.entryMixSec,
-          mixEnd: routine.mixStartSec,
-          trackStart: entry.entrySec,
-          trackEnd: routineSlotStateAt(routine, slot, routine.mixStartSec).trackTime,
-        });
-      }
-      const durationBeats = routine.playbackBounds.endBeat;
-      // Replay extrapolates until another slot claims the deck, not merely
-      // until this slot's last recorded motion sample (releaseMixSec).
-      const nextOccupant = routine.slots.find((s) => s.slot > slot.slot && s.deck === slot.deck);
-      for (const run of traceDrawRuns(slot.trace, durationBeats)) {
-        if (run.held || run.ph1 <= run.ph0) continue;
-        const rate = (run.ph1 - run.ph0) / ((run.b1 - run.b0) * spb);
-        const start = routine.beatOriginMixSec + run.b0 * spb;
-        const mixStart = Math.max(
-          entry.entryMixSec, routine.mixStartSec, slot.occupyFromMixSec, start,
-          start - run.ph0 / rate // silent lead ends when track time reaches zero
-        );
-        const mixEnd = Math.min(
-          entry.exitMixSec, nextOccupant?.occupyFromMixSec ?? routine.mixEndSec, routine.mixEndSec,
-          routine.beatOriginMixSec + run.b1 * spb
-        );
-        // Clip both axes together, including traces that started before
-        // this slot's entry. The last trace point extrapolates to the end.
-        pushRun(out, {
-          mixStart,
-          mixEnd,
-          trackStart: run.ph0 + (mixStart - start) * rate,
-          trackEnd: run.ph0 + (mixEnd - start) * rate,
-        });
-      }
-      // The exit slot keeps sounding past the span end, including its outgoing jumps.
-      if (entry.exitMixSec > routine.mixEndSec) {
-        appendTail(routine.mixEndSec, routine.exit.trackSecAtEnd);
-      }
-      return out;
-    }
-
-    // Incoming trajectory through handover, return, and retained jumps.
-    const entryAdj = i > 0 ? plan.adjacencies[i - 1] : undefined;
-    if (entryAdj && (entryAdj.kind === 'transition' || entryAdj.kind === 'take')) {
-      const until = Math.min(entry.exitMixSec,
-        exitAdj && (exitAdj.kind === 'transition' || exitAdj.kind === 'take')
-          ? exitAdj.mixStartSec + (outgoingAutomationStart(exitAdj.transition) - exitAdj.transition.startSec) / exitAdj.rateOutgoing
-          : Infinity);
-      for (const s of incomingMotionSpans(entryAdj, entry.rate, until)) {
-        const position = (t: number) => s.trackTime + s.rate * (t - s.start) + s.acceleration * (t - s.start) ** 2 / 2;
-        if (position(s.end) <= 0) continue;
-        const zeroOffset = s.trackTime < 0
-          ? -2 * s.trackTime / (s.rate + Math.sqrt(s.rate * s.rate - 2 * s.acceleration * s.trackTime)) : 0;
-        const start = Math.max(entry.entryMixSec, s.start + zeroOffset);
-        // Tempo-return curvature remains an endpoint-exact minimap chord.
-        pushRun(out, {
-          mixStart: start, mixEnd: s.end,
-          trackStart: position(start), trackEnd: position(s.end),
-        });
-      }
-      if (entry.exitMixSec > until) {
-        const last = out[out.length - 1];
-        appendTail(until, last ? last.trackEnd : entry.entrySec);
-      }
-      if (out.length > 0) return out;
-    }
-
-    appendTail(entry.entryMixSec, entry.entrySec);
-    return out;
-  });
-}
 
 /** Per-deck audible level over mix time (variant E): playing × fader,
  * sampled from planStateAt and step-compressed (levels are mostly flat —
@@ -914,7 +805,7 @@ const AdjacencyBand = memo(function AdjacencyBand({
   outTop,
   inTop,
 }: {
-  adj: PlannedAdjacency;
+  adj: LadderBand;
   total: number;
   /** Drag-preview future (sets 07); null = not previewing / unaffected. */
   future: AdjacencyFuture | null;
@@ -1030,19 +921,19 @@ const LadderClip = memo(function LadderClip({
   total,
   redrawKey,
 }: {
-  entry: PlannedEntry;
+  entry: LadderEntry;
   /** Audible content runs (#161): each renders its own wave slice —
    * jumps splice, loops repeat, leads/pauses show the clip's dark bg. */
   segments: ClipContentSegment[];
   /** Whole plan, for the clip's fader/EQ waveform modulation (sets #171)
    * — a stable slice: replans swap the object, so the memo still holds
    * between replans. */
-  plan: SetPlan;
+  plan: WaveSource;
   /** The entry deck's lane top (physical order, four-deck aware). */
   top: number;
   /** 1-based position in the set — matches the track list's numbering. */
   position: number;
-  track: Track | undefined;
+  track: Pick<Track, 'title' | 'filename'> | undefined;
   hotCues: HotCue[];
   total: number;
   /** Bumps when the canvas backing store should re-render (zoom settle). */
@@ -1179,7 +1070,7 @@ function LadderWave({
    * (sets #171): the columns dim/shrink with the planned fader and drop
    * band colors on EQ kills — session-timeline parity, evaluated from
    * planStateAt so the clip shows what the Conductor will do. */
-  plan: SetPlan;
+  plan: WaveSource;
   deck: PlanDeck;
   /** Mix-time span this clip occupies ([entryMixSec, exitMixSec]). */
   mixRange: [number, number];
@@ -1227,7 +1118,9 @@ function LadderWave({
         dir: 'bipolar',
         range,
         brightness: MINIMAP_BRIGHTNESS,
-        modulate: planColumnModulator(plan, deck, mixRange, wDraw),
+        modulate: typeof plan === 'function'
+          ? plan(mixRange, wDraw)
+          : planColumnModulator(plan, deck, mixRange, wDraw),
       });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

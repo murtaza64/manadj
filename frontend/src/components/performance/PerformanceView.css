@@ -1706,3 +1706,61 @@
 
 .perf-mode-cluster { display:flex; align-items:center; gap:var(--space-2); }
 .perf-deckpanel.mirrored .perf-mode-cluster { flex-direction:row-reverse; }
+
+/* The time/bar canvas owns the bottom 23px of the 52px waveform. */
+.wave-mixer {
+  position: absolute;
+  z-index: 4;
+  right: 4px;
+  bottom: 23px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  background: rgb(12 12 16 / 86%);
+  border-radius: 3px;
+  pointer-events: none;
+  user-select: none;
+  font: bold 8px/9px var(--font-mono, monospace);
+  color: var(--text);
+}
+.wave-mixer span { display: grid; justify-items: center; min-width: 17px; }
+.wave-mixer i {
+  position: relative;
+  width: 15px;
+  height: 15px;
+  background-color: #51515d;
+  border-radius: 50%;
+}
+.wave-mixer i::before {
+  content: '';
+  position: absolute;
+  inset: 2px;
+  background: #111116;
+  border-radius: 50%;
+}
+.wave-mixer i b {
+  position: absolute;
+  left: calc(50% - 1px);
+  top: 1px;
+  width: 2px;
+  height: 6.5px;
+  transform-origin: bottom;
+  background: white;
+}
+.wave-mixer-fader {
+  position: relative;
+  width: 3px;
+  height: 18px;
+  margin: 0 5px;
+  background: #858593;
+}
+.wave-mixer-fader b {
+  position: absolute;
+  left: -4px;
+  width: 11px;
+  height: 4px;
+  transform: translateY(50%);
+  background: var(--wave-deck-color);
+  box-shadow: 0 0 0 1px #111;
+}

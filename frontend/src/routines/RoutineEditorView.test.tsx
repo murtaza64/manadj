@@ -586,7 +586,9 @@ async function waitForPair(cast = [1, 2]) {
   await vi.waitFor(async () => {
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
     expect(timelineProps().editor.detail.cast).toEqual(cast);
-    expect(pickerProps().busy).toBe(false);
+    const list = host.querySelector('.re-set-list');
+    if (list) expect(list.getAttribute('aria-busy')).toBe('false');
+    else expect(pickerProps().busy).toBe(false);
   });
 }
 
@@ -748,7 +750,7 @@ it.each(['saved', 'newer-first', 'older-first'])('ignores stale creation when a 
   expect(host.querySelector('.re-setctx')).not.toBeNull();
   await act(async () => older.resolve({}));
   expect(timelineProps().editor.detail).toEqual(detail);
-  expect(pickerProps().busy).toBe(false);
+  expect(host.querySelector('.re-set-list')?.getAttribute('aria-busy')).toBe('false');
   expect(host.querySelector('.re-setctx')).not.toBeNull();
   expect(pairSlotTranslation.seedNewTransition).toHaveBeenCalledTimes(order === 'saved' ? 0 : 1);
   expect(api.transitions.replacePair).not.toHaveBeenCalled();
@@ -869,4 +871,19 @@ it('clamps slot exclusion and the eight-beat minimum without moving the other ha
   expect(timelineProps().edits).toEqual(detail.edits);
   expect(host.querySelector('[role="status"]')).toBeNull();
   expect(api.routines.retrim).not.toHaveBeenCalled();
+});
+
+it('lists Set moves in order and returns from All mixes without changing the pins', async () => {
+  await openReview(true);
+  const entries = getSetEntries(1);
+  const active = () => host.querySelector('.re-set-move[aria-current]');
+  expect(host.querySelectorAll('.re-set-move')).toHaveLength(2);
+  expect(active()?.textContent).toContain('1–2 · Take');
+  act(() => host.querySelector<HTMLButtonElement>('.re-set-list .btn')!.click());
+  expect(active()).toBeNull();
+  const back = Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'Set transitions')!;
+  act(() => back.click());
+  expect(active()?.textContent).toContain('1–2 · Take');
+  expect(getSetEntries(1)).toEqual(entries);
+  expect(api.transitions.replacePair).not.toHaveBeenCalled();
 });

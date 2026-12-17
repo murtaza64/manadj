@@ -949,3 +949,23 @@ describe('scratch clips (#352)', () => {
     expect(tr.durationSec).toBeCloseTo(20);
   });
 });
+
+describe('outgoing release at a detected handover', () => {
+  it('keeps the final fader close in the capture padding without moving the incoming anchor', () => {
+    const { transition } = vectorizeTake(baseInput([
+      control(120, 'fader', 'A', 0.21),
+      control(120.017, 'fader', 'A', 0),
+      control(121, 'fader', 'A', 1),
+    ]), facts)!;
+    expect(transition.bInSec).toBeCloseTo(8);
+    expect(transition.lanes.faderA?.at(-1)?.y).toBe(0);
+    expect(transition.lanes.faderA?.at(-1)?.x).toBeCloseTo(1 + 0.017 / 20, 6);
+  });
+
+  it('ends a paused outgoing even with its physical fader still up', () => {
+    const { transition } = vectorizeTake(baseInput([
+      { t: 120, kind: 'transport', channel: 'A', action: 'pause', playhead: 80 },
+    ]), facts)!;
+    expect(transition.lanes.faderA?.at(-1)).toEqual({ x: 1, y: 0 });
+  });
+});

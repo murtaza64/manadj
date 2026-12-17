@@ -11,6 +11,8 @@ import {
 import { applyReorder, indicatorY, insertionIndexFromPointer, type RowRect } from '../selection/dropIndex';
 import ContextMenu, { useContextMenuState, type MenuItem } from './ContextMenu';
 import SetsSidebarSection from '../sets/SetsSidebarSection';
+import { LibraryCategories, SessionBrowser, TagBrowser, DeviceBrowser,
+  type Category, type BrowserSelection } from './LibraryBrowser';
 import SidebarSectionHeader from './SidebarSectionHeader';
 import {
   isSidebarSectionCollapsed,
@@ -37,7 +39,16 @@ const PLAYLIST_COLORS: Array<{ label: string; value: string }> = [
   { label: 'Pink', value: '#ff0080' },
 ];
 
+function categoryOf(view: ViewType): Category {
+  if (view === 'set') return 'Sets';
+  if (view === 'playlist') return 'Playlists';
+  if (view === 'session') return 'Sessions';
+  return 'Tracks';
+}
+
 interface PlaylistSidebarProps {
+  browser?: BrowserSelection;
+  toggleBrowser?: () => void;
   selectedView: ViewType;
   selectedPlaylistId: number | null;
   onSelectView: (view: ViewType) => void;
@@ -57,6 +68,8 @@ interface PlaylistSidebarProps {
 }
 
 export default function PlaylistSidebar({
+  browser,
+  toggleBrowser,
   selectedView,
   selectedPlaylistId,
   onSelectView,
@@ -68,6 +81,24 @@ export default function PlaylistSidebar({
   focused = false,
   cursorKey = null,
 }: PlaylistSidebarProps) {
+  const twoPane = !!browser;
+  const [category, choose] = useState<Category>(() => categoryOf(selectedView));
+  const sourceKey = selectedView === 'set' ? 'set:' + selectedSetId
+    : selectedView === 'playlist' ? 'playlist:' + selectedPlaylistId : 'view:' + selectedView;
+  // Reveal direct navigation and keyboard movement without resetting the
+  // category on an unrelated refresh or when the cursor leaves the sidebar.
+  const selection = sourceKey + ':' + (browser?.session ?? '');
+  const [previous, remember] = useState({ selection, cursorKey, twoPane });
+  if (selection !== previous.selection || cursorKey !== previous.cursorKey || twoPane !== previous.twoPane) {
+    remember({ selection, cursorKey, twoPane });
+    if (selection !== previous.selection) {
+      if (selectedView !== 'all' || category !== 'Tags') choose(categoryOf(selectedView));
+    } else if (cursorKey && twoPane) {
+      choose(cursorKey.startsWith('set:') ? 'Sets' : cursorKey.startsWith('playlist:') ? 'Playlists'
+        : cursorKey === 'view:session' ? 'Sessions' : 'Tracks');
+    }
+  }
+  const visible = (name: Category) => !browser || category === name;
   const [isCreating, setIsCreating] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
   // Unified create (gh#174): one "+ New…" button opens a kind picker; the
@@ -99,7 +130,7 @@ export default function PlaylistSidebar({
     document
       .querySelector(`[data-entry-key="${CSS.escape(cursorKey)}"]`)
       ?.scrollIntoView({ block: 'nearest' });
-  }, [cursorKey]);
+  }, [cursorKey, category]);
 
   const rowClass = (key: string, selected: boolean) =>
     `pl-sidebar-row${selected ? ' selected' : ''}${cursorKey === key ? ' cursor' : ''}`;
@@ -146,6 +177,7 @@ export default function PlaylistSidebar({
     {
       label: 'Set',
       onSelect: () => {
+        choose('Sets');
         setSidebarSectionCollapsed('sets', false);
         setIsCreatingSet(true);
       },
@@ -153,6 +185,7 @@ export default function PlaylistSidebar({
     {
       label: 'Playlist',
       onSelect: () => {
+        choose('Playlists');
         setSidebarSectionCollapsed('playlists', false);
         setIsCreating(true);
       },
@@ -305,11 +338,12 @@ export default function PlaylistSidebar({
   return (
     <>
       <div data-browse-area="sidebar" data-tour="library.sidebar" data-browse-focused={focused} style={{
-        width: '200px',
+        width: browser ? 'clamp(300px, 25vw, 400px)' : '200px',
+        flexShrink: 0,
         background: 'var(--crust)',
         borderRight: '1px solid var(--surface0)',
         display: 'flex',
-        flexDirection: 'column',
+        flexDirection: browser ? 'row' : 'column',
         overflow: 'hidden',
         outline: focused ? '1px solid var(--accent)' : '1px solid transparent',
         outlineOffset: '-1px',
@@ -318,8 +352,10 @@ export default function PlaylistSidebar({
         // standalone sidebars diverged. 13px matches the track table.
         fontSize: '13px',
       }}>
-      {/* Pinned top (gh#174): "All tracks" is the only pinned view, with
-          the unified create button beside everything below scrolling. */}
+      {browser && <LibraryCategories category={category} choose={choose} />}
+      <div className="library-items" aria-label={browser ? category : undefined}>
+      {browser && <h4 className="library-pane-title">{category}</h4>}
+      {visible('Tracks') && (
       <div
         data-entry-key="view:all"
         onClick={() => onSelectView('all')}
@@ -327,12 +363,13 @@ export default function PlaylistSidebar({
         style={{ borderBottom: '1px solid var(--surface0)' }}
       >
         All tracks
-      </div>
+      </div>)}
 
-      {/* ONE fluid list: collapsible Tracks / Sets / Playlists sections. */}
-      <div style={{ flex: 1, overflow: 'auto' }}>
-        <SidebarSectionHeader id="tracks" label="Tracks" />
-        {!tracksCollapsed && (
+      <div key={browser ? category : 'compact'} style={{ flex: 1, overflow: 'auto' }}>
+        {browser && category === 'Tags' && <TagBrowser {...browser} />}
+        {browser && category === 'Devices' && <DeviceBrowser />}
+        {!browser && <SidebarSectionHeader id="tracks" label="Tracks" />}
+        {visible('Tracks') && (browser || !tracksCollapsed) && (
           <>
             {/* "Unprocessed" special view */}
             <div
@@ -365,32 +402,30 @@ export default function PlaylistSidebar({
               Archived
             </div>
 
-            {/* Sessions (sessions 04): ONE entry — the list opens in the
-                main area (in place of the track list), a session opens its
-                timeline. */}
-            <div
-              data-entry-key="view:session"
-              data-tour="library.sessions-row"
-              onClick={() => onSelectView('session')}
-              className={rowClass('view:session', selectedView === 'session')}
-            >
-              ▦ Sessions
-            </div>
           </>
         )}
+        {((!browser && !tracksCollapsed) || (browser && category === 'Sessions')) && <>
+          <div data-entry-key="view:session" data-tour="library.sessions-row"
+            onClick={() => onSelectView('session')}
+            className={rowClass('view:session', selectedView === 'session' && !browser?.session)}>
+            {browser ? 'All sessions' : '▦ Sessions'}
+          </div>
+          {browser && <SessionBrowser {...browser} />}
+        </>}
 
         {/* Sets: sidebar siblings of Playlists, ordered above them (gh#189) */}
-        <SetsSidebarSection
+        {visible('Sets') && <SetsSidebarSection
+          standalone={!!browser}
           selectedSetId={selectedView === 'set' ? selectedSetId : null}
           onSelectSet={onSelectSet}
           onSelectedSetDeleted={() => onSelectView('all')}
           cursorKey={cursorKey}
           creating={isCreatingSet}
           onStopCreating={() => setIsCreatingSet(false)}
-        />
+        />}
 
-        <SidebarSectionHeader id="playlists" label="Playlists" />
-        {!playlistsCollapsed && (
+        {!browser && <SidebarSectionHeader id="playlists" label="Playlists" />}
+        {visible('Playlists') && (browser || !playlistsCollapsed) && (
           <div
             ref={listRef}
             onDragOver={handleListDragOver}
@@ -525,7 +560,11 @@ export default function PlaylistSidebar({
       {/* Unified create (gh#174): one button, kind picker popup — replaces
           the per-section "+ New Playlist" / "+ New Set" buttons. Pinned to
           the bottom of the sidebar (gh#189). */}
-      <div style={{ padding: '8px', borderTop: '1px solid var(--surface0)' }}>
+      <div style={{ display: 'flex', gap: 6, padding: '8px', borderTop: '1px solid var(--surface0)' }}>
+        {toggleBrowser && (
+          <button className="btn btn-mini" onClick={toggleBrowser} aria-pressed={twoPane}
+            title={twoPane ? 'Use compact sidebar' : 'Show Library categories'}>{twoPane ? 'Compact' : 'Categories'}</button>
+        )}
         <button
           className="pl-sidebar-new"
           aria-haspopup="menu"
@@ -538,6 +577,7 @@ export default function PlaylistSidebar({
 
       </div>
 
+      </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={closeMenu} />}
       {createMenu && (
         <ContextMenu

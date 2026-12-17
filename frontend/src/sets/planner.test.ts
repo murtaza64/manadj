@@ -894,45 +894,22 @@ describe('grace fade (planner transform)', () => {
       })
     );
 
-  it('truncates the occupant grace seconds before the colliding window, with a synthesized fade', () => {
-    // Window 1 opens at mix 82; deck A must be free by 77 (grace 5).
+  it('reallocates as edits cross the preload deadline without clipping the previous tail', () => {
+    expect(threeTracks(25).entries[2].deck).toBe('A');
     const plan = threeTracks(22);
-    const [e0] = plan.entries;
-    expect(e0.exitMixSec).toBeCloseTo(77);
-    expect(e0.exitSec).toBeCloseTo(77);
-    expect(e0.graceFade).toBeDefined();
-    expect(e0.graceFade!.fadeStartMixSec).toBeCloseTo(75);
-    expect(e0.graceFade!.authoredExitSec).toBeCloseTo(80);
-    expect(e0.graceFade!.authoredExitMixSec).toBeCloseTo(80);
-    // Authored windows never shift.
-    expect(plan.adjacencies[0].mixStartSec).toBeCloseTo(60);
-    expect(plan.adjacencies[0].mixEndSec).toBeCloseTo(80);
+    expect(plan.entries.map(e => e.deck)).toEqual(['A', 'B', 'C']);
+    expect(plan.entries[0].exitMixSec).toBeCloseTo(80);
+    expect(plan.entries[0].graceFade).toBeUndefined();
     expect(plan.adjacencies[1].mixStartSec).toBeCloseTo(82);
-    expect(plan.entries[1].entryMixSec).toBeCloseTo(60);
-    expect(
-      plan.warnings.some((w) => w.kind === 'grace-fade' && w.adjacencyIndex === 1)
-    ).toBe(true);
+    const preload = planStateAt(plan, 78);
+    expect(preload.decks.A.playing).toBe(true);
+    expect(preload.decks.C.trackId).toBe(3);
+    expect(preload.decks.C.playing).toBe(false);
+    expect(planStateAt(plan, 83).decks.C.playing).toBe(true);
+    expect(threeTracks(22, { grace: { headroomSec: 2, fadeSec: 2 } }).entries[2].deck).toBe('A');
   });
 
-  it('planStateAt: the fade replaces the authored tail; the deck frees for the next entry', () => {
-    const plan = threeTracks(22);
-    // Mid-fade (75..77): the outgoing role-fader ramps from its authored
-    // value (default faderA = 1) to 0.
-    const midFade = planStateAt(plan, 76);
-    expect(midFade.decks.A.playing).toBe(true);
-    expect(midFade.lanes.A.fader).toBeCloseTo(0.5);
-    // Past the truncated exit but inside the authored window: entry 0 is
-    // done — deck A parks on entry 2 (the Conductor's load target) and
-    // the dropped tail reads silent, not the authored faderA.
-    const afterExit = planStateAt(plan, 78);
-    expect(afterExit.decks.A.playing).toBe(false);
-    expect(afterExit.decks.A.trackId).toBe(3);
-    expect(afterExit.lanes.A.fader).toBe(0);
-  });
-
-  it('applies the same grace to a hard-cut outgoing (the cut instant never moves)', () => {
-    // Track 1 plays out to a hard cut at mix 100; track 2's window opens
-    // at track-2 time 2 → mix 102, needing deck A free by 97.
+  it('keeps the hard cut intact when another deck can preload', () => {
     const plan = planSet(
       input({
         entries: [
@@ -946,49 +923,38 @@ describe('grace fade (planner transform)', () => {
       })
     );
     const [e0, e1] = plan.entries;
-    expect(e0.exitMixSec).toBeCloseTo(97);
-    expect(e0.graceFade!.fadeStartMixSec).toBeCloseTo(95);
-    // The cut instant is derived from the AUTHORED end — never shifted.
-    expect(plan.adjacencies[0].mixStartSec).toBeCloseTo(100);
+    expect(e0.exitMixSec).toBeCloseTo(100);
+    expect(plan.entries[2].deck).toBe('C');
     expect(e1.entryMixSec).toBeCloseTo(100);
-    // Solo fade: mid-fade the solo fader ramps 1 → 0.
-    const midFade = planStateAt(plan, 96);
-    expect(midFade.lanes.A.fader).toBeCloseTo(0.5);
-    // The grace gap is silent (planned silence, not a stall).
-    const gap = planStateAt(plan, 98.5);
-    expect(gap.decks.A.playing).toBe(false);
-    expect(gap.decks.B.playing).toBe(false);
+    expect(planStateAt(plan, 98.5).decks.A.playing).toBe(true);
   });
 
-  it('floors at the entry window: degenerate pileups plan as-authored with an error flag', () => {
-    // Four tracks, short windows: window 0 at 60..80 (entry 1 enters via
-    // it), window 1 at 81..83 (entry 1's own exit), window 2 opens at 84
-    // — NO mix-time overlap anywhere (nothing rolls to deck C, sets
-    // #143), but deck B must free by 79, inside entry 1's own entry
-    // window (60..80): no heroics, plan as authored, flag an error.
+  it('floors at the entry window when all four decks run out of preload time', () => {
     const plan = planSet(
       input({
         entries: [
           { trackId: 1, pin: { kind: 'transition', uuid: 't1' } },
           { trackId: 2, pin: { kind: 'transition', uuid: 't2' } },
           { trackId: 3, pin: { kind: 'transition', uuid: 't3' } },
-          { trackId: 4, pin: null },
+          { trackId: 4, pin: { kind: 'transition', uuid: 't4' } },
+          { trackId: 5, pin: null },
         ],
-        tracks: { 1: facts(100), 2: facts(200), 3: facts(100), 4: facts(100) },
+        tracks: { 1: facts(100), 2: facts(200), 3: facts(100), 4: facts(100), 5: facts(100) },
         transitionsByUuid: {
-          t1: tr({ startSec: 60, bInSec: 0, tempoMatch: false }),
-          t2: tr({ startSec: 21, durationSec: 2, bInSec: 0, tempoMatch: false }), // mix 81..83
-          t3: tr({ startSec: 3, durationSec: 2, bInSec: 0, tempoMatch: false }), // mix 84..86
+          t1: tr({ startSec: 1, durationSec: 1, bInSec: 0, tempoMatch: false }),
+          t2: tr({ startSec: 1, durationSec: 1, bInSec: 0, tempoMatch: false }),
+          t3: tr({ startSec: 1, durationSec: 1, bInSec: 0, tempoMatch: false }),
+          t4: tr({ startSec: 1, durationSec: 1, bInSec: 0, tempoMatch: false }),
         },
         grace: { headroomSec: 5, fadeSec: 2 },
       })
     );
-    expect(plan.entries.map((e) => e.deck)).toEqual(['A', 'B', 'A', 'B']);
-    const e1 = plan.entries[1];
-    expect(e1.graceFade).toBeUndefined();
-    expect(e1.exitMixSec).toBeCloseTo(83); // as authored
+    expect(plan.entries.map((e) => e.deck)).toEqual(['A', 'B', 'C', 'D', 'A']);
+    const first = plan.entries[0];
+    expect(first.graceFade).toBeUndefined();
+    expect(first.exitMixSec).toBeCloseTo(2); // as authored
     expect(
-      plan.warnings.some((w) => w.kind === 'grace-floor' && w.severity === 'error' && w.adjacencyIndex === 2)
+      plan.warnings.some((w) => w.kind === 'grace-floor' && w.severity === 'error' && w.adjacencyIndex === 3)
     ).toBe(true);
   });
 

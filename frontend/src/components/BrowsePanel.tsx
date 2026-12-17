@@ -66,7 +66,7 @@ function BrowseSurfaceFrame({
   );
 }
 
-export function BrowsePanel({ mode, replacement }: { mode: AppMode; replacement?: ReactNode }) {
+export function BrowsePanel({ mode, replacement, hidden = false }: { mode: AppMode; replacement?: ReactNode; hidden?: boolean }) {
   // Latch the last BROWSE mode (same derived-state idiom as KeepAliveView):
   // while a config page is up the panel hides but must stay UNTOUCHED —
   // flapping browseOnly there would churn the Player/TagEditor block.
@@ -74,7 +74,7 @@ export function BrowsePanel({ mode, replacement }: { mode: AppMode; replacement?
     isBrowseMode(mode) ? mode : 'library'
   );
   if (isBrowseMode(mode) && mode !== browseMode) setBrowseMode(mode);
-  const visible = isBrowseMode(mode);
+  const visible = isBrowseMode(mode) && !hidden;
 
   const host = useSyncExternalStore(subscribeBrowseHosts, () =>
     browseMode === 'library' ? undefined : browseHostFor(browseMode)

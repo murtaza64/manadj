@@ -215,6 +215,8 @@ export interface PlannedEntry {
   /** Track time first / last audible. */
   entrySec: number;
   exitSec: number;
+  /** A recorded seek can land behind the entry after genuine playback. */
+  playedBeforeSeek?: boolean;
   /** The audible span on the mix axis. */
   entryMixSec: number;
   exitMixSec: number;
@@ -472,6 +474,9 @@ export function planSet(input: PlanInput): SetPlan {
   // instant at its solo rate). The first track opens the set from its
   // very beginning (cues are performance markers, not set boundaries):
   // time 0 at mix 0.
+  // Routine entries retain their drawing spans, but a following routine
+  // may borrow their decks after the last recorded motion.
+  const routineReleases = new Map<number, number>();
   let mixOffset = 0;
   let entrySec = 0;
   let entryMixSec = 0;
@@ -516,7 +521,10 @@ export function planSet(input: PlanInput): SetPlan {
         // Every pushed entry is a potential external occupant — a rolling
         // junction (sets #143) may leave a THIRD deck sounding into the
         // span, not just the previous entry.
-        busy: entries.map((e) => ({ deck: e.deck, untilMixSec: e.exitMixSec })),
+        busy: entries.map((e, index) => ({
+          deck: e.deck,
+          untilMixSec: routineReleases.get(index) ?? e.exitMixSec,
+        })),
         trackBpms: pinnedRoutine.cast.map((tid) => factsOf(tid).bpm!),
       });
       if (planned.mixStartSec < entryMixSec || (prevAdj && planned.mixStartSec < prevAdj.tempoReturnEndSec)) {
@@ -525,13 +533,16 @@ export function planSet(input: PlanInput): SetPlan {
           message: 'routine window opens before the entry track settles (inside its own entry window or Tempo return) — replay timing is approximate there',
         });
       }
+      for (const slot of planned.slots) {
+        if (slot.slot !== planned.exit.slot) routineReleases.set(i + slot.slot, slot.releaseMixSec);
+      }
       routines.push(planned);
       const routineIndex = routines.length - 1;
       for (const w of buildWarnings) {
         warnings.push({ ...w, adjacencyIndex: i });
       }
 
-      // Slot 0 = this entry, adopted: audible until the Routine end (its
+      // Slot 0 = this entry, adopted until the Routine end (its
       // recorded fade lives in the replay lanes).
       const slot0End = traceStateAt(planned.slots[0].trace, planned.playbackBounds.endBeat);
       entries.push({
@@ -605,6 +616,8 @@ export function planSet(input: PlanInput): SetPlan {
             rate: slotRate,
             entrySec: incomingTrackStart,
             exitSec: Math.max(0, interiorEnd.pos),
+            playedBeforeSeek: incoming.jumpMixSecs.some(t => t > incomingMixStart && t < planned.mixEndSec) &&
+              incoming.releaseMixSec > incomingMixStart,
             entryMixSec: incomingMixStart,
             exitMixSec: planned.mixEndSec,
             // The slot's track finds its own covered entry (interior Set
@@ -711,6 +724,27 @@ export function planSet(input: PlanInput): SetPlan {
       rate = 1 + incomingTrackTimeAt(incomingWindow, anchor, rate).pitchPercent / 100;
       mixOffset = anchor - start / rate;
     }
+    if (entryAdj?.kind === 'routine') {
+      // A handover inside the recording must follow the exit slot's
+      // actual trajectory. Back-projecting at the later solo rate skips
+      // material when the exit is still pitched or has jumped.
+      const routine = routines[entryAdj.routineIndex];
+      const start = outgoingAutomationStart(pairAuthoringTransition(transition, 1));
+      if (start < routine.exit.trackSecAtEnd) {
+        const trace = routine.slots[routine.exit.slot].trace;
+        for (let k = trace.length - 1; k >= 0; k--) {
+          const point = trace[k];
+          if (!point.moving || point.ratePerBeat <= 0) continue;
+          const beat = point.beat + (start - point.pos) / point.ratePerBeat;
+          if (beat < point.beat || beat >= (trace[k + 1]?.beat ?? Infinity)) continue;
+          const t = routine.beatOriginMixSec + beat * routine.secPerBeat;
+          if (t < entryMixSec || t >= routine.mixEndSec) continue;
+          rate = point.ratePerBeat / routine.secPerBeat;
+          mixOffset = t - start / rate;
+          break;
+        }
+      }
+    }
     // B's advance per AUTHORED window second, and the incoming's deck
     // pitch during the window. Riding: the tempo-match ride (rate ≡ deck
     // rate). Fixed: both decks hold their Set-tempo rates; the window
@@ -756,21 +790,17 @@ export function planSet(input: PlanInput): SetPlan {
       });
     }
 
-    // Rolling junction (sets #143): when this window opens while the
-    // incoming's default deck still carries an audible occupant (an
-    // overlapping previous window, or a hard-cut tail running long), the
-    // incoming takes the first FREE deck in A→B→C→D order (#159's
-    // allocation preference) instead of colliding into the grace fade —
-    // the junction plays as performed, every track briefly audible. The
-    // grace machinery remains for load-headroom pressure (occupant exits
-    // before the window but inside the headroom) and TRUE deck
-    // exhaustion (nothing free: fall through to ping-pong; the fade or
-    // floor rules there).
+    // Reserve the load interval too. Reusing a deck just after it goes
+    // quiet would otherwise cause applyGraceFades to clip its previous tail.
     const defaultIn: PlanDeck = deck === 'A' ? 'B' : 'A';
-    const busyAt = (d: PlanDeck): boolean =>
-      d === deck || entries.some((e) => e.deck === d && e.exitMixSec > mixStartSec);
-    if (busyAt(defaultIn)) {
-      const free = PLAN_DECKS.find((d) => !busyAt(d));
+    const loadBy = mixStartSec - (input.grace?.headroomSec ?? DEFAULT_GRACE_HEADROOM_SEC);
+    const available = (d: PlanDeck, by: number): boolean =>
+      d !== deck && !entries.some((e, index) =>
+        e.deck === d && (routineReleases.get(index) ?? e.exitMixSec) > by
+      );
+    if (!available(defaultIn, loadBy)) {
+      const free: PlanDeck | undefined = PLAN_DECKS.find((d) => available(d, loadBy)) ??
+        (available(defaultIn, mixStartSec) ? defaultIn : PLAN_DECKS.find((d) => available(d, mixStartSec)));
       if (free) {
         forcedDeck = free;
         // A junction the decks absorb is a performance, not a
@@ -865,14 +895,30 @@ export function planSet(input: PlanInput): SetPlan {
     mixOffset = nextMixOffset;
   }
 
+  // A reused exit deck can outlive several earlier slots. Once the exit
+  // takes it, those slots must never become active again, even if the next
+  // mix-out finishes before the recording does.
+  for (const r of routines) {
+    const exit = entries[r.startEntryIndex + r.exit.slot];
+    for (let i = r.startEntryIndex; i < r.startEntryIndex + r.exit.slot; i++) {
+      const prior = entries[i];
+      if (prior.deck === exit.deck) prior.exitMixSec = Math.min(prior.exitMixSec, exit.entryMixSec);
+    }
+  }
+
   // A later jump must not resurrect an incoming that already crossed EOF.
   adjacencies.forEach((adj, i) => {
     if (!isWindowed(adj)) return;
     const incoming = entries[i + 1];
     const duration = factsOf(incoming.trackId).durationSec;
     const nextAdj = adjacencies[i + 1];
-    const until = nextAdj && isWindowed(nextAdj)
-      ? nextAdj.mixStartSec + (outgoingAutomationStart(nextAdj.transition) - nextAdj.transition.startSec) / nextAdj.rateOutgoing : Infinity;
+    // Once a routine adopts the incoming deck its own seeks and holds
+    // determine playback. The old pair cannot predict EOF past adoption.
+    const until = nextAdj?.kind === 'routine'
+      ? routines[nextAdj.routineIndex].mixStartSec
+      : nextAdj && isWindowed(nextAdj)
+        ? nextAdj.mixStartSec + (outgoingAutomationStart(nextAdj.transition) - nextAdj.transition.startSec) / nextAdj.rateOutgoing
+        : Infinity;
     const endMix = incomingMixTimeAt(adj, duration, rates[i + 1], { eof: true, until });
     if (endMix !== null && endMix < incoming.exitMixSec) {
       incoming.exitMixSec = endMix;
@@ -1039,8 +1085,8 @@ function planCameos(
 /** True when a planned entry never becomes audible: it enters at/after
  * its own exit. THE never-audible condition — the `entry-after-exit`
  * warning and the Set view's NEVER AUDIBLE badge both read it. */
-export function isNeverAudible(e: Pick<PlannedEntry, 'entrySec' | 'exitSec'>): boolean {
-  return e.entrySec > 0 && e.exitSec <= e.entrySec;
+export function isNeverAudible(e: Pick<PlannedEntry, 'entrySec' | 'exitSec' | 'playedBeforeSeek'>): boolean {
+  return !e.playedBeforeSeek && e.entrySec > 0 && e.exitSec <= e.entrySec;
 }
 
 /**
@@ -1337,6 +1383,7 @@ function playingTrackTimeAt(
     entryAdj &&
     entryAdj.kind === 'routine' &&
     entryAdj.incomingTrackSecAtWindowEnd !== undefined &&
+    mixTime >= entryAdj.mixEndSec &&
     mixTime < entryAdj.tempoReturnEndSec &&
     entryAdj.tempoReturnEndSec > entryAdj.mixEndSec
   ) {
@@ -1371,6 +1418,15 @@ function playingTrackTimeAt(
     trackTime: (mixTime - entry.mixOffsetSec) * entry.rate,
     pitchPercent: (entry.rate - 1) * 100,
   };
+}
+
+/** A pair can mix out of the last slot before its recording ends. */
+function routineDeckHandoff(plan: SetPlan, routine: PlannedRoutine): number {
+  const i = routine.startEntryIndex + routine.exit.slot;
+  const next = plan.adjacencies[i];
+  if (!next || !isWindowed(next)) return routine.mixEndSec;
+  const lead = outgoingAutomationStart(next.transition) - next.transition.startSec;
+  return Math.max(plan.entries[i].entryMixSec, next.mixStartSec + lead / next.rateOutgoing);
 }
 
 /** The raw plan verdict at a mix instant — every playback semantic EXCEPT
@@ -1521,11 +1577,17 @@ export function planStateAtRaw(plan: SetPlan, mixTime: number): PlanState {
   // tempo, mixer lanes from the recorded slot events. Other decks (and
   // everything outside the span) keep the generic verdicts above.
   if (!state.done) {
-    const routine = plan.routines.find((r) => mixTime >= r.mixStartSec && mixTime < r.mixEndSec);
-    if (routine) {
+    // The next recording may already be running on the released decks
+    // of an earlier recording. Apply both in set order.
+    for (const routine of plan.routines) {
+      if (mixTime < routine.mixStartSec || mixTime >= routine.mixEndSec) continue;
+      const handoff = routineDeckHandoff(plan, routine);
       const beat = (mixTime - routine.beatOriginMixSec) / routine.secPerBeat;
       for (const slot of routine.slots) {
         if (slot.deck === null) continue;
+        // The downstream pair already owns this deck's transport and lanes.
+        // Skip every earlier tenant too, including after the pair ends.
+        if (slot.deck === routine.exit.deck && mixTime >= handoff) continue;
         // Deck REUSE inside the span (gh#170 pass 2): a freed deck serves
         // a later entry. Before a slot's occupancy opens, the deck's
         // verdict belongs to its PRIOR occupant — slots iterate in entry
@@ -1775,6 +1837,7 @@ export interface PlanScratchSpan {
 export function planScratchAt(plan: SetPlan, deck: PlanDeck, t: number, leadSec = 0): PlanScratchSpan | null {
   for (const routine of plan.routines) {
     if (t < routine.mixStartSec - leadSec || t > routine.mixEndSec) continue;
+    if (deck === routine.exit.deck && t >= routineDeckHandoff(plan, routine)) continue;
     const slot = slotOccupyingDeckAt(routine, deck, t);
     const clip = slot ? scratchClipAt(slot.scratches, t, leadSec) : null;
     if (clip) return { key: clip, startMixSec: clip.startMixSec, endMixSec: clip.endMixSec, build: () => clip };
@@ -1867,7 +1930,9 @@ export function jumpCrossedDecks(plan: SetPlan, t0: number, t1: number): PlanDec
     for (const slot of r.slots) {
       if (slot.deck === null) continue;
       for (const tj of slot.jumpMixSecs) {
-        if (tj > t0 && tj <= t1) decks.add(slot.deck);
+        if (tj > t0 && tj <= t1 && (slot.deck !== r.exit.deck || tj < routineDeckHandoff(plan, r))) {
+          decks.add(slot.deck);
+        }
       }
     }
   }

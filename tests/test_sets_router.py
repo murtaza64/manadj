@@ -639,3 +639,74 @@ def test_routine_dormant_pin_round_trips(client, make_track):
     assert dormant == [
         {"a_track_id": t1.id, "b_track_id": t3.id, "pin_kind": "routine", "pin_uuid": "r-1"}
     ]
+
+
+def performance(track):
+    return {
+        "clips": [
+            {"id": i, "track": track, "start": 16*i, "length": 32, "deck": deck,
+             "name": "Repeated", "artist": "", "bpm": 120, "runs": [[0, 16, 0, 8], [16, 32, 4, 12]],
+             "filter": [[0, .5]], "fader": [[0, 0], [4, 1]]}
+            for i, deck in enumerate("ABC")
+        ],
+        "blocks": [
+            {"id": "r", "kind": "Routine", "members": [0, 1, 2], "name": "Three", "start": 16, "end": 48},
+            {"id": "p", "kind": "Take", "members": [0, 1], "name": "One", "start": 16, "end": 32, "parent": "r"},
+        ],
+        "tempo": [[0, 120], [16, 130]],
+    }
+
+
+def test_arrangement_revisions_are_independent_of_original_pins(client, make_track, db_session):
+    track = make_track()
+    sid = make_set(client)["id"]
+    original = put_entries(client, sid, [track.id]).json()
+    path = f"/api/sets/{sid}/arrangement"
+    assert client.get(path).json() == {"revision": 0, "document": None}
+    body = {"base_revision": 0, "document": performance(track.id)}
+    assert client.put(path, json=body).json()["revision"] == 1
+    assert client.put(path, json=body).status_code == 409
+    body["base_revision"] = 1
+    body["document"]["clips"][0].update(deck="D", trimKnob=0.7, trim=[[0, 0.5], [4, 0.3]])
+    assert client.put(path, json=body).json()["revision"] == 2
+    saved = client.get(path).json()["document"]["clips"][0]
+    assert saved["deck"] == "D"
+    assert saved["trimKnob"] == 0.7
+    assert saved["trim"] == [[0, 0.5], [4, 0.3]]
+    assert client.get(path+"?revision=1").json()["document"]["clips"][0]["deck"] == "A"
+    assert client.get(f"/api/sets/{sid}").json()["entries"] == original["entries"]
+    assert client.delete(f"/api/sets/{sid}").status_code == 204
+    assert not db_session.query(models.SetArrangementRevision).count()
+
+
+def test_bad_arrangement_rejected(client, make_track):
+    tid = make_track().id
+    path = f"/api/sets/{make_set(client)['id']}/arrangement"
+    for modify in [
+        lambda p: p["clips"][1].update(id=0),
+        lambda p: p["clips"][1].update(trimKnob=1.1),
+        lambda p: p["clips"][1].update(track=999999),
+        lambda p: p["blocks"][0].update(members=[0, 1, 999]),
+        lambda p: p["blocks"][1].update(parent="missing"),
+        lambda p: p.update(tempo=[[0, 120], [0, 125]]),
+        lambda p: p["clips"][1].update(runs=[[0, 12, 0, 6], [11, 20, 8, 10]]),
+    ]:
+        doc = performance(tid)
+        modify(doc)
+        assert client.put(path, json={"document": doc, "base_revision": 0}).status_code == 422
+    assert client.get(path).json()["revision"] == 0
+
+
+def test_session_creates_independent_set_with_repeats(client, make_track, db_session):
+    doc = dict(performance(make_track().id), session_uuid="live")
+    path = "/api/sets/from-session/arrangement"
+    body = {"document": doc, "name": "Session draft"}
+    assert client.post(path, json=body).status_code == 404
+    db_session.add(models.Session(uuid="live"))
+    db_session.commit()
+    response = client.post(path, json=body)
+    assert response.status_code == 201, response.text
+    sid = response.json()["set_id"]
+    assert db_session.query(models.Session).count() == 1
+    assert len(client.get(f"/api/sets/{sid}").json()["entries"]) == 1
+    assert len(client.get(f"/api/sets/{sid}/arrangement").json()["document"]["clips"]) == 3

@@ -11,6 +11,9 @@ identity — a Track appears at most once per Set). Position is the
 payload index.
 """
 
+import json
+from sqlalchemy.exc import IntegrityError
+from ..arrangement import SaveArrangement, SessionArrangement
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, selectinload
 
@@ -306,3 +309,61 @@ def replace_entries(
 
     db.commit()
     return _with_entries(db, set_id)
+
+
+def _check_sources(db, document):
+    ids = {c.track for c in document.clips}
+    if db.query(models.Track.id).filter(models.Track.id.in_(ids)).count() != len(ids):
+        raise HTTPException(422, "An arrangement track is missing from the library")
+
+
+@router.get("/{set_id}/arrangement")
+def get_arrangement(set_id: int, revision: int | None = None, db: Session = Depends(get_db)):
+    _get_set(db, set_id)
+    table = models.SetArrangementRevision
+    query = db.query(table).filter_by(set_id=set_id)
+    if revision is not None:
+        query = query.filter_by(revision=revision)
+    row = query.order_by(table.revision.desc()).first()
+    if not row:
+        if revision is not None:
+            raise HTTPException(404, "Unknown arrangement revision")
+        return {"revision": 0, "document": None}
+    return {"revision": row.revision, "document": json.loads(row.document)}
+
+
+@router.put("/{set_id}/arrangement")
+def save_arrangement(set_id: int, payload: SaveArrangement, db: Session = Depends(get_db)):
+    _get_set(db, set_id)
+    _check_sources(db, payload.document)
+    table = models.SetArrangementRevision
+    current = db.query(table.revision).filter_by(set_id=set_id).order_by(table.revision.desc()).first()
+    if payload.base_revision != (current[0] if current else 0):
+        raise HTTPException(409, "Set changed in another editor. Reopen before saving.")
+    revision = payload.base_revision + 1
+    db.add(table(set_id=set_id, revision=revision, document=payload.document.model_dump_json(exclude_unset=True)))
+    try:
+        db.commit()
+    except IntegrityError:
+        # A concurrent writer can win after the read. The composite key
+        # protects that writer even if both opened the same revision.
+        db.rollback()
+        raise HTTPException(409, "Set changed while saving. Reopen before saving.")
+    return {"set_id": set_id, "revision": revision}
+
+
+@router.post("/from-session/arrangement", status_code=201)
+def create_session_arrangement(payload: SessionArrangement, db: Session = Depends(get_db)):
+    document = payload.document
+    if not document.session_uuid or not db.query(models.Session).filter_by(uuid=document.session_uuid).first():
+        raise HTTPException(404, "Unknown source Session")
+    _check_sources(db, document)
+    row = models.Set(name=payload.name)
+    db.add(row)
+    db.flush()
+    # Keep the old pin planner readable. Repeats live in the arrangement.
+    for index, tid in enumerate(dict.fromkeys(c.track for c in document.clips)):
+        db.add(models.SetEntry(set_id=row.id, track_id=tid, position=index))
+    db.add(models.SetArrangementRevision(set_id=row.id, revision=1, document=document.model_dump_json(exclude_unset=True)))
+    db.commit()
+    return {"set_id": row.id, "revision": 1}

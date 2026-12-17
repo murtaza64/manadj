@@ -32,6 +32,8 @@ import { ConductorPlanFeed } from './sets/ConductorPlanFeed';
 import { SetSpaceTransport } from './sets/SetSpaceTransport';
 import TransitionEditor from './editor/TransitionEditor';
 import RoutineEditorView from './routines/RoutineEditorView';
+import { OPEN_ARRANGEMENT, type ArrangementSource } from './arrangement/open';
+const ArrangementEditor = lazy(() => import('./arrangement/Source'));
 import { OPEN_ROUTINE_EVENT } from './routines/openRoutine';
 import { OPEN_CLIP_EVENT } from './export/clipEvents';
 import { OPEN_MIX_EVENT } from './routines/openMix';
@@ -113,6 +115,7 @@ function persistMode(mode: AppMode, settingsOpen = false) {
 }
 
 function App() {
+  const [arrangement, setArrangement] = useState<ArrangementSource | null>(null);
   const [view, setViewState] = useState<AppMode>(() => {
     const mode = initialMode();
     return mode === 'settings' ? 'performance' : mode;
@@ -132,6 +135,22 @@ function App() {
     setViewState(mode);
     persistMode(mode);
   };
+  const editingSet = view === 'routine' && arrangement !== null && !settingsOpen;
+  useEffect(() => {
+    const open = (event: Event) => {
+      setArrangement((event as CustomEvent<ArrangementSource>).detail);
+      setView('routine');
+    };
+    const leave = () => setArrangement(null);
+    window.addEventListener(OPEN_ARRANGEMENT, open);
+    window.addEventListener(OPEN_MIX_EVENT, leave);
+    window.addEventListener(OPEN_ROUTINE_EVENT, leave);
+    return () => {
+      window.removeEventListener(OPEN_ARRANGEMENT, open);
+      window.removeEventListener(OPEN_MIX_EVENT, leave);
+      window.removeEventListener(OPEN_ROUTINE_EVENT, leave);
+    };
+  }, []);
   const toggleSettings = () => {
     setSettingsOpen(!settingsOpen);
     persistMode(view, !settingsOpen);
@@ -310,7 +329,7 @@ function App() {
               onSettingsToggle={toggleSettings}
             />
             <main className="app-main">
-              <BrowseActiveContext.Provider value={!settingsOpen}>
+              <BrowseActiveContext.Provider value={!settingsOpen && !editingSet}>
               {/* Top panels: the deck modes keep alive (perf-layout 09) —
                   mount on first visit, then hide instead of unmounting, so
                   zoom/panel state survives mode switches. Library mode has
@@ -323,7 +342,13 @@ function App() {
               <KeepAliveView active={view === 'transition'}>
                 <TransitionEditor />
               </KeepAliveView>
-              <KeepAliveView active={view === 'routine'}>
+              {editingSet && (
+                <Suspense fallback={null}>
+                  <ArrangementEditor source={arrangement} onOpen={setArrangement}
+                    onClose={() => { setArrangement(null); setView('library'); }} />
+                </Suspense>
+              )}
+              <KeepAliveView active={view === 'routine' && !arrangement}>
                 <RoutineEditorView />
               </KeepAliveView>
               <KeepAliveView active={view === 'history' && !settingsOpen}>
@@ -346,6 +371,7 @@ function App() {
                   always mounted, never remounts on mode switches; hides
                   under the config pages. */}
               <BrowsePanel
+                hidden={editingSet}
                 mode={view}
                 replacement={isBrowseMode(view) && settingsOpen ? (
                   <Suspense fallback={null}>

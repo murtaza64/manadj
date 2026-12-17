@@ -317,6 +317,10 @@ function expandedJumpsA(
   return expandJumpList(tr, tr.jumpsA, 1, tr.scratchesA);
 }
 
+// A Set seek converted from absolute seconds back to the pair clock can
+// land a few ulps before its own instant. The boundary is post-seek.
+const SEEK_EPS_SEC = 1e-9;
+
 /** A's track-time under the playhead at mix-time t (issue 177): mix time
  * is A's elapsed play — linear at native rate — plus the deltas of every
  * (expanded) outgoing Jump whose instant has passed. Without jumpsA this
@@ -327,7 +331,7 @@ export function aTrackTimeAt(
 ): number {
   let t = mixTime;
   for (const j of expandedJumpsA(tr)) {
-    if (mixTime >= j.tj) t += j.deltaSec;
+    if (mixTime + SEEK_EPS_SEC >= j.tj) t += j.deltaSec;
   }
   return t;
 }
@@ -351,7 +355,7 @@ export function bTrackTimeAt(
 ): number {
   let t = tr.bInSec + (mixTime - tr.startSec) * rateB;
   for (const j of expandedJumps(tr, rateB)) {
-    if (mixTime >= j.tj) t += j.deltaSec;
+    if (mixTime + SEEK_EPS_SEC >= j.tj) t += j.deltaSec;
   }
   return t;
 }

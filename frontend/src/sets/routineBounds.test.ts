@@ -4,7 +4,7 @@ import { RoutineDraftStore, editsForSave } from '../routines/routineDraftStore';
 import { buildEditorRoutine } from '../routines/routineEditorModel';
 import { buildPlannedRoutine, routineSlotStateAt, slotLanesAt, type RoutinePlanInput } from './routinePlan';
 import { planSet, planStateAt, type TempoPolicyInput } from './planner';
-import { clipContentSegments } from './OverviewLadder';
+import { clipContentSegments } from './clipContentSegments';
 import { mixTimeForTrackTime } from './pickup';
 
 function recording(): RoutinePlanInput {

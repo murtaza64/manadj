@@ -908,6 +908,20 @@ class Set(Base):
     )
 
 
+    arrangements = relationship("SetArrangementRevision", cascade="all, delete-orphan")
+
+
+class SetArrangementRevision(Base):
+    """An immutable performance snapshot independent of the Set's original pins."""
+
+    __tablename__ = "set_arrangement_revisions"
+
+    set_id = Column(Integer, ForeignKey("sets.id", ondelete="CASCADE"), primary_key=True)
+    revision = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    document = Column(Text, nullable=False)
+
+
 class SetEntry(Base):
     """One ordered Set entry. A Track appears at most once per Set (same
     invariant as Playlist), which makes track_id the entry identity — the

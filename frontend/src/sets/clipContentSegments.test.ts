@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Transition } from '../editor/mixModel';
 import { planSet, planStateAt, type PlanInput, type TempoPolicyInput } from './planner';
-import { clipContentSegments } from './OverviewLadder';
+import { clipContentSegments } from './clipContentSegments';
 
 const facts = (durationSec: number, bpm: number | null = 120) => ({
   durationSec,
@@ -88,6 +88,28 @@ describe('clipContentSegments', () => {
       expect(segments[segments.length - 1].mixEnd).toBeCloseTo(plan.entries[0].exitMixSec, 6);
       expect(segments[segments.length - 1].trackEnd).toBeCloseTo(plan.entries[0].exitSec, 6);
     });
+  });
+
+  it('keeps rapid seeks at their authored instants far into a Set', () => {
+    const plan = planSet({
+      entries: [
+        { trackId: 1, pin: { kind: 'transition', uuid: 't1' } },
+        { trackId: 2, pin: { kind: 'transition', uuid: 't2' } },
+        { trackId: 3, pin: null },
+      ],
+      tracks: { 1: facts(700), 2: facts(300), 3: facts(300) },
+      transitionsByUuid: {
+        t1: baseTr({ startSec: 600 }),
+        t2: baseTr({ jumps: [
+          { x: 0.21, deltaSec: -5 }, { x: 0.22, deltaSec: 5 }, { x: 0.23, deltaSec: 5 },
+        ] }),
+      },
+      takesByUuid: {},
+    });
+    const segments = expectDrawnPlayback(plan, 2, [
+      [656.3, 7.3], [656.5, 12.5], [656.7, 17.7], [671.9, 32.9], [672.1, 33.1],
+    ]);
+    expect(segments).toHaveLength(4);
   });
 
   it('preserves a middle entry\'s incoming jump, solo, and outgoing jump', () => {

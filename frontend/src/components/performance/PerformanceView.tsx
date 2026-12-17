@@ -235,7 +235,7 @@ export function PerformanceView() {
           below (App-level BrowsePanel, gh#165) gets every remaining pixel. */}
       <DeckDropContext.Provider value={deckDropPolicy}>
       <div className="perf-surface">
-        <PerfWaves hidden={!wavesShown} deckCount={deckCount} />
+        <PerfWaves showMixer={!decksShown && wavesShown} hidden={!wavesShown} deckCount={deckCount} />
         <MixerStrip
           hintsOn={hintsOn}
           onToggleHints={toggleHints}
@@ -278,7 +278,7 @@ export function PerformanceView() {
  * the zoom stutter the library view never had (its zoom is
  * renderer-local and touches no React state at all).
  */
-function PerfWaves({ hidden, deckCount }: { hidden?: boolean; deckCount: DeckCount }) {
+function PerfWaves({ hidden, deckCount, showMixer }: { hidden?: boolean; deckCount: DeckCount; showMixer: boolean }) {
   const [visibleSeconds, setVisibleSeconds] = useState(DEFAULT_VISIBLE_SECONDS);
   return (
     // Hidden = display:none (mixer-strip WAVE toggle, gh#68); stays mounted
@@ -287,6 +287,7 @@ function PerfWaves({ hidden, deckCount }: { hidden?: boolean; deckCount: DeckCou
       {PERFORMANCE_WAVEFORM_ORDER.map((deck) => (
         <DeckScope key={deck} deck={deck}>
           <DeckWaveform
+            showMixer={showMixer}
             visibleSeconds={visibleSeconds}
             onVisibleSecondsChange={setVisibleSeconds}
           />
