@@ -70,7 +70,7 @@ describe('Help routes and contexts', () => {
   it('uses the generated manifest with root and nested deployment bases', () => {
     expect(HELP_TOPICS.map(({ slug }) => slug)).toEqual([
       'start', 'acquire', 'curate', 'analysis', 'perform', 'controllers', 'audio',
-      'beat-fx', 'follow', 'capture', 'editor', 'sets', 'sync',
+      'beat-fx', 'follow', 'capture', 'editor', 'sets', 'sync', 'glossary',
     ]);
     expect(helpHref()).toBe('/manual/help/index.html');
     expect(helpHref('perform', 'keyboard', '/app/')).toBe('/app/manual/help/perform/index.html#keyboard');
