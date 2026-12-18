@@ -372,3 +372,14 @@ describe('FirstRunWelcome', () => {
     expect(setupJourney()?.index).toBe(1);
   });
 });
+
+it('starts normal setup at rekordbox after an invite populated the library', async () => {
+  sessionStorage.setItem('manadj-invite-installed','yes');
+  installFetch({libraryTotal:1270,found:true,statuses:[NONE],importBodies:[]});
+  act(() => root.render(<FirstRunWelcome />));
+  await flush();
+  await flush();
+  expect(setupJourney()?.ids[0]).toBe('rekordbox-import');
+  expect(container.querySelector('[data-testid=rekordbox-import-guide]')).not.toBeNull();
+  expect(sessionStorage.getItem('manadj-invite-installed')).toBeNull();
+});

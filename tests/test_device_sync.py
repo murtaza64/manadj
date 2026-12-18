@@ -174,10 +174,31 @@ def test_snapshot_playlists_in_play_order(client, db, make_track):
     body = client.get("/api/device-sync/snapshot").json()
 
     assert [p["name"] for p in body["playlists"]] == ["Peak", "Warmup"]
-    assert body["playlists"][1] == {
+    warmup = {k: v for k, v in body["playlists"][1].items() if k not in ("created_at", "updated_at")}
+    assert warmup == {
         "id": second.id, "name": "Warmup", "color": "#00ff00", "display_order": 1,
         "track_ids": [b.id, a.id],  # Play order; archived member dropped
     }
+
+
+def test_snapshot_playlist_dates_count_added_tracks_as_updates(client, db, make_track):
+    a, b = make_track(), make_track()
+    playlist = Playlist(name="Nov", display_order=0,
+                        created_at=datetime(2026, 11, 2, 1, 16), updated_at=datetime(2026, 11, 3))
+    empty = Playlist(name="Empty", display_order=1, created_at=datetime(2026, 11, 1), updated_at=None)
+    db.add_all([playlist, empty])
+    db.flush()
+    db.add_all([
+        PlaylistTrack(playlist_id=playlist.id, track_id=a.id, position=0, created_at=datetime(2026, 11, 2, 1, 16)),
+        PlaylistTrack(playlist_id=playlist.id, track_id=b.id, position=1, created_at=datetime(2026, 11, 6, 12, 31)),
+    ])
+    db.commit()
+
+    by_name = {p["name"]: p for p in client.get("/api/device-sync/snapshot").json()["playlists"]}
+
+    assert by_name["Nov"]["created_at"].startswith("2026-11-02T01:16:00")
+    assert by_name["Nov"]["updated_at"].startswith("2026-11-06T12:31:00")  # newest member, not the row stamp
+    assert by_name["Empty"]["created_at"].startswith("2026-11-01")
 
 
 def test_detail_waveform_served_with_rev(client, db, make_track):

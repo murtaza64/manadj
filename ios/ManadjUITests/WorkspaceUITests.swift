@@ -844,3 +844,56 @@ final class WorkspaceUITests: XCTestCase {
     }
 
 }
+
+extension WorkspaceUITests {
+    @MainActor func testHANZO() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--preview-recipient", "--hanzo-fixture"]
+        app.launch()
+        let borrow = app.buttons["borrow-reroll"]
+        XCTAssertTrue(borrow.waitForExistence(timeout: 15))
+        borrow.tap()
+        let browse = app.buttons["browser-open"].firstMatch
+        XCTAssertTrue(browse.waitForExistence(timeout: 6))
+        browse.tap()
+        XCTAssertTrue(app.buttons["Select HANZO pulse"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertFalse(borrow.exists)
+        app.staticTexts["HANZO pulse"].firstMatch.tap()
+        let play = app.buttons["A play pause"].firstMatch
+        waitForReadyTransport(play, app: app)
+        play.tap()
+        let desktop = app.buttons["hanzo-desktop"]
+        XCTAssertTrue(desktop.waitForExistence(timeout: 8))
+        desktop.tap()
+        XCTAssertTrue(app.staticTexts["Desktop sync"].waitForExistence(timeout: 6))
+        app.buttons["hanzo-finish"].tap()
+        XCTAssertTrue(browse.waitForExistence(timeout: 5))
+        XCTAssertFalse(desktop.exists)
+    }
+
+    @MainActor func testYaversExchange() {
+        let app = XCUIApplication()
+        app.launch()
+        let browse = app.buttons["browser-open"].firstMatch
+        XCTAssertTrue(browse.waitForExistence(timeout: 15))
+        browse.tap()
+        XCTAssertTrue(app.buttons["nearby-open"].waitForExistence(timeout: 5))
+        app.buttons["bring-library"].tap()
+        XCTAssertTrue(app.buttons["open-copy"].waitForExistence(timeout: 5))
+        let exchange = app.buttons["Share a tune"]
+        XCTAssertTrue(exchange.waitForExistence(timeout: 5))
+        exchange.tap()
+        let link = app.textFields["yavers-link"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        let share = app.buttons["yavers-share"]
+        XCTAssertFalse(share.exists)
+        link.tap()
+        link.typeText("https://soundcloud.com")
+        XCTAssertFalse(share.exists)
+        link.typeText("/artist/tune")
+        XCTAssertTrue(share.waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["yavers-tell"].isEnabled)
+        share.tap()
+        XCTAssertTrue(app.otherElements["ActivityListView"].waitForExistence(timeout: 5) || app.buttons["Copy"].exists)
+    }
+}

@@ -445,7 +445,7 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
     sections: [
       { id: 'library', title: 'Library', render: () => <LibrarySettings /> },
       { id: 'phone-sync', title: 'Phone sync', render: () => <PhoneSyncSettings /> },
-      { id: 'library-cloud', title: 'Private metadata snapshots', render: () => <LibraryCloudSettings /> },
+      { id: 'library-cloud', title: 'Cloud sync', render: () => <LibraryCloudSettings /> },
       { id: 'remote-library', title: 'Remote library', render: () => <RemoteLibrarySettings /> },
       { id: 'session-exchange', title: 'Session exchange', render: () => <ExchangeSettings /> },
     ],

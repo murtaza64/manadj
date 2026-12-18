@@ -289,13 +289,22 @@ def build_snapshot(db: Session) -> dict:
 
     # Playlists (flat on the desktop — no folders) with members in Play order.
     members: dict[int, list[int]] = defaultdict(list)
-    for playlist_id, track_id in db.execute(
-        select(PlaylistTrack.playlist_id, PlaylistTrack.track_id).order_by(
+    last_added: dict[int, datetime] = {}
+    for playlist_id, track_id, added in db.execute(
+        select(PlaylistTrack.playlist_id, PlaylistTrack.track_id, PlaylistTrack.created_at).order_by(
             PlaylistTrack.playlist_id, PlaylistTrack.position
         )
     ):
         if track_id in ids:
             members[playlist_id].append(track_id)
+        if added is not None and (playlist_id not in last_added or added > last_added[playlist_id]):
+            last_added[playlist_id] = added
+
+    def _playlist_updated(p: Playlist) -> datetime | None:
+        # Adding tracks does not touch the playlist row, so the newest member counts as an update.
+        stamps = [d for d in (p.updated_at, last_added.get(p.id)) if d is not None]
+        return max(stamps) if stamps else None
+
     playlists = [
         {
             "id": p.id,
@@ -303,6 +312,8 @@ def build_snapshot(db: Session) -> dict:
             "color": p.color,
             "display_order": p.display_order,
             "track_ids": members.get(p.id, []),
+            "created_at": _iso(p.created_at),
+            "updated_at": _iso(_playlist_updated(p)),
         }
         for p in db.query(Playlist).order_by(Playlist.display_order, Playlist.id)
     ]

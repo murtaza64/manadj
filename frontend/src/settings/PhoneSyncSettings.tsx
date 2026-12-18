@@ -39,7 +39,7 @@ export default function PhoneSyncSettings() {
       <div className="settings-section-heading">
         <div>
           <h2>Phone sync</h2>
-          <p>Let the manaDJ Android app pull your Library over the local network.</p>
+          <p>Sync your Library to an iPhone or Android phone on the same trusted private network.</p>
         </div>
       </div>
       <div className="settings-fields">
@@ -50,7 +50,7 @@ export default function PhoneSyncSettings() {
               Opens a second port on all network interfaces that serves only
               the phone-sync endpoints, only to phones you paired, and
               announces this computer on the network so phones find it.
-              Traffic is unencrypted: use trusted networks.
+              Traffic is unencrypted. If Windows asks, allow access on private networks only.
             </p>
           </div>
           <div className="settings-library-inputs">
@@ -89,10 +89,13 @@ export default function PhoneSyncSettings() {
             <div>
               <span className="settings-field-label">Pair a phone</span>
               <p>
-                In the app, pick this computer from the list of found
-                desktops. manaDJ asks you here to approve it after checking
-                that the codes match. Fallback: type one address and this
-                code. A new code only affects phones paired by code.
+                On iPhone, enter the full desktop address below, including http:// and the port.
+                Tap PAIR IPHONE and allow Local Network access. Match the four digits on both
+                screens, approve on this computer, then tap SYNC on iPhone.
+              </p>
+              <p>
+                On Android, select this computer and match the codes, or enter the address
+                and the pairing code below.
               </p>
             </div>
             <div className="settings-phone-pairing">

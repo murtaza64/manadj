@@ -67,3 +67,14 @@ it('delete can be kept before confirming and shows a safe failure without claimi
   expect(node.querySelector('[role=alert]')?.textContent).toContain('could not be verified');
   expect(node.textContent).not.toContain('verified absent');
 });
+it('publishes to the owner service on explicit action without the disabled legacy notice', async () => {
+  const b = bridge({ connection: { enabled: false, phase: 'disabled', destination: null }, upload: { phase: 'idle', error: null } });
+  b.publishMusic = vi.fn(async () => ({ ok: true as const, value: { tracks: 45, uploaded: 3 } }));
+  window.manadjLibraryCloud = b;
+  await render();
+  expect(b.publishMusic).not.toHaveBeenCalled();
+  expect(node.textContent).not.toContain('Cloud uploads are disabled');
+  await click('Sync to my iPhone');
+  expect(b.publishMusic).toHaveBeenCalledExactlyOnceWith();
+  expect(node.textContent).toContain('Published 45 tracks · 3 new audio files.');
+});

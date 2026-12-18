@@ -54,6 +54,7 @@ struct DeckViewState {
     var waveform: PreviewWaveform?
     var waveformNotice: String?
     var engine = MDJDeck()
+    var transferProgress: Double?
     var pendingTrack: LibraryTrack?
     var loading = false {
         didSet { if !loading { pendingTrack = nil } }
@@ -201,6 +202,20 @@ struct DeckViewState {
     init(storageRoot: URL? = nil) {
         #if DEBUG
         if let storageRoot { root = storageRoot }
+        else if ProcessInfo.processInfo.arguments.contains("--hanzo-fixture") {
+            root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            let dir = root.appendingPathComponent("my-copy")
+            let hash = String(repeating: "a", count: 64)
+            let text = #"{"version":1,"tag_categories":[{"id":1,"name":"Genre"}],"tags":[{"id":1,"name":"DnB","category_id":1}],"playlists":[],"tracks":[{"id":1,"file_name":"pulse.wav","title":"HANZO pulse","tag_ids":[1],"audio_rev":"\#(hash)"}]}"#
+            try? FileManager.default.createDirectory(at: dir.appendingPathComponent("audio"), withIntermediateDirectories: true)
+            try? Data(text.utf8).write(to: dir.appendingPathComponent("catalog.json"))
+            if let file = Bundle.main.url(forResource: "synthetic-A", withExtension: "wav") {
+                try? FileManager.default.copyItem(at: file, to: dir.appendingPathComponent("audio/" + hash + ".wav"))
+            }
+        }
+        else if MusicAccount.preview {
+            root = URL.applicationSupportDirectory.appendingPathComponent("recipient-preview", isDirectory: true)
+        }
         else if ProcessInfo.processInfo.arguments.contains("--performance-ui-fixture") {
             root = Self.makePerformanceUIFixture() ?? FileManager.default.temporaryDirectory.appendingPathComponent("fixture-failed-" + UUID().uuidString)
         }
@@ -235,6 +250,12 @@ struct DeckViewState {
             }
         }
         Task {
+            if let name = try? String(contentsOf: musicMarker, encoding: .utf8) {
+                let disk = name == "owner" ? ownerLibrary : libraryCopy
+                if let value = try? await Task.detached(operation: { try disk.read() }).value, activeMusic == nil {
+                    activateMusic(name == "owner" ? .owner : .recipient, value)
+                }
+            }
             await openCache()
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("--local-live-ui-fixture") { await installLocalLiveUIFixture() }
@@ -721,7 +742,15 @@ struct DeckViewState {
         guard let repository else { error = "The offline library is still opening. Try again shortly."; return false }
         guard let audio else { error = "The audio engine is unavailable. Reopen manaDJ and try again."; return false }
         guard track.audioRev != nil else { error = "Track has no downloadable audio revision. Sync the desktop library again."; return false }
-        guard downloaded.contains(track.id) || connection != nil else {
+        let account = activeMusic
+        let disk = account == .owner ? ownerLibrary : libraryCopy
+        let client = account.flatMap { musicSessions[$0] }
+        if account != nil && !musicDownloaded.contains(track.id) && client == nil {
+            pendingMusic = (track, deck)
+            musicLogin = true
+            return true
+        }
+        guard account != nil || downloaded.contains(track.id) || connection != nil else {
             error = "This track is not downloaded. Connect to the desktop first."
             return false
         }
@@ -734,11 +763,34 @@ struct DeckViewState {
         deckLoads[deck] = Task {
             defer { if deckLoadIDs[deck] == loadID { decks[deck].loading = false; deckLoads[deck] = nil } }
             do {
-                let url = try await repository.audio(track, connection: source)
+                let url: URL
+                if let account {
+                    let transfer = client ?? MusicTransfer(account: account, store: disk)
+                    decks[deck].transferProgress = nil
+                    do {
+                        url = try await transfer.fetch(track) { [weak self] fraction in
+                            Task { @MainActor in
+                                guard let self, self.deckLoadIDs[deck] == loadID, self.decks[deck].loading else { return }
+                                if fraction - (self.decks[deck].transferProgress ?? -1) >= 0.01 || fraction == 1 {
+                                    self.decks[deck].transferProgress = fraction
+                                }
+                            }
+                        }
+                    }
+                    catch MusicFailure.expired {
+                        guard activeMusic == account, deckLoadIDs[deck] == loadID else { return }
+                        musicSessions[account] = nil
+                        pendingMusic = (track, deck)
+                        musicLogin = true
+                        return
+                    }
+                    guard activeMusic == account else { return }
+                    musicDownloaded.insert(track.id)
+                } else { url = try await repository.audio(track, connection: connection) }
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
-                if !downloaded.contains(track.id) { downloaded.insert(track.id) }
-                let duration = try await audio.load(url, deck: deck, libraryTrackID: track.id, title: track.title)
+                if account == nil && !downloaded.contains(track.id) { downloaded.insert(track.id) }
+                let duration = try await audio.load(url, deck: deck, libraryTrackID: account == nil ? track.id : nil, title: track.title)
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
                 let grid = track.grid
@@ -759,7 +811,7 @@ struct DeckViewState {
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
                 do {
                     let detail: PreviewWaveform
-                    if let cached = await repository.store.detail(track) {
+                    if account == nil, let cached = await repository.store.detail(track) {
                         detail = cached
                     } else {
                         decks[deck].waveformNotice = "Drawing waveform…"
@@ -789,7 +841,56 @@ struct DeckViewState {
         }
         return true
     }
-    func importFile(_ url: URL, deck: Int, title: String? = nil, artist: String? = nil) {
+    func lendingFile(_ track: LibraryTrack) async throws -> URL {
+        guard downloaded.contains(track.id), let repository else { throw AppFailure("Download this track first.") }
+        return try await repository.audio(track, connection: nil)
+    }
+
+    @Published var activeMusic: MusicAccount?
+    @Published var musicSnapshot: Snapshot? { didSet { libraryVersion += 1 } }
+    @Published var musicDownloaded: Set<Int> = []
+    @Published var musicLogin = false
+    var pendingMusic: (LibraryTrack, Int)?
+    @Published var desktopGuide = false
+    var startDnB = false
+    var browserSnapshot: Snapshot? { musicSnapshot ?? snapshot }
+    var browserDownloaded: Set<Int> { activeMusic == nil ? downloaded : musicDownloaded }
+    private var musicMarker: URL { root.appendingPathComponent("active-music") }
+    func activateMusic(_ account: MusicAccount?, _ value: Snapshot?) {
+        let disk = account == .owner ? ownerLibrary : libraryCopy
+        let files = Set((try? FileManager.default.contentsOfDirectory(atPath: disk.root.appendingPathComponent("audio").path)) ?? [])
+        musicDownloaded = Set((value?.tracks ?? []).compactMap { track -> Int? in
+            guard let name = try? disk.file(track).lastPathComponent, files.contains(name) else { return nil }
+            return track.id
+        })
+        activeMusic = account
+        musicSnapshot = value
+        startDnB = account == .recipient
+        if let account {
+            try? Data((account == .owner ? "owner" : "recipient").utf8).write(to: musicMarker, options: .atomic)
+        } else { try? FileManager.default.removeItem(at: musicMarker) }
+    }
+    func resumeMusic(_ token: String?) {
+        musicLogin = false
+        guard let account = activeMusic, let (track, deck) = pendingMusic else { return }
+        pendingMusic = nil
+        guard let token else { return }
+        Task {
+            do {
+                let client = MusicTransfer(account: account, store: account == .owner ? ownerLibrary : libraryCopy)
+                let value = try await client.connect(token)
+                guard activeMusic == account, let current = value.tracks.first(where: { $0.id == track.id && $0.audioRev == track.audioRev }) else { throw AppFailure("Library changed. Browse again.") }
+                musicSessions[account] = client
+                musicSnapshot = value
+                load(current, deck: deck)
+            } catch { self.error = error.localizedDescription }
+        }
+    }
+    var musicSessions: [MusicAccount: MusicTransfer] = [:]
+    var ownerLibrary: LibraryCopy { LibraryCopy(root: root.appendingPathComponent("owner-music")) }
+    var libraryCopy: LibraryCopy { LibraryCopy(root: root.appendingPathComponent("my-copy")) }
+
+    func importFile(_ url: URL, deck: Int, title: String? = nil, artist: String? = nil, localTrack: LibraryTrack? = nil, borrowed: Bool = false) {
         guard !liveListening, decks.indices.contains(deck), let audio else { return }
         let previousLoad = audio.state(deck).load
         deckLoads[deck]?.cancel()
@@ -801,6 +902,7 @@ struct DeckViewState {
             do {
                 // Keep imports app-owned so iCloud/File Provider grants are not needed on every load.
                 let copied = try await Task.detached(priority: .userInitiated) { [root] in
+                    if localTrack != nil || borrowed { return url }
                     let access = url.startAccessingSecurityScopedResource()
                     defer { if access { url.stopAccessingSecurityScopedResource() } }
                     let folder = root.appendingPathComponent("imports/\(UUID().uuidString)")
@@ -814,6 +916,11 @@ struct DeckViewState {
                 let duration = try await audio.load(copied, deck: deck, title: title)
                 try Task.checkCancellation()
                 guard deckLoadIDs[deck] == loadID else { return }
+                if let track = localTrack {
+                    audio.grid(deck, bpm: track.grid?.tempoChanges.first?.bpm ?? track.bpm ?? 0, anchor: track.grid?.anchorTime ?? 0)
+                    if let cue = track.mainCue { audio.send(MDJCueSetAt, deck: deck, value: cue) }
+                    for c in track.hotCues where (0..<8).contains(c.slot) { audio.send(MDJHotCueSetAt, deck: deck, value: c.time, slot: c.slot) }
+                }
                 decks[deck].title = title ?? url.deletingPathExtension().lastPathComponent
                 decks[deck].artist = artist ?? "Imported from Files · no saved grid"
                 decks[deck].track = nil

@@ -106,6 +106,9 @@ public struct Playlist: Equatable, Sendable, Identifiable {
     public let color: String?
     public let displayOrder: Int
     public let trackIds: [Int]
+    /// ISO-8601 from the desktop; nil from older desktops.
+    public var createdAt: String? = nil
+    public var updatedAt: String? = nil
 }
 
 /// Aggregated saved Transitions for one ordered pair (a = outgoing).

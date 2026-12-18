@@ -28,7 +28,13 @@ const DEFAULT_URL = "http://localhost:5173";
 const RETRY_INTERVAL_MS = 2000;
 // Packaged: never write inside the (signed, possibly read-only) bundle —
 // window state lives in userData. Dev keeps the gitignored repo file.
-const STATE_FILE = app.isPackaged
+const guestPreview = !app.isPackaged && process.argv.includes('--hanzo-preview') && !!process.env.MANADJ_DATA_DIR;
+if (guestPreview) {
+  const profile = path.join(process.env.MANADJ_DATA_DIR, 'profile');
+  fs.mkdirSync(profile, { recursive:true });
+  app.setPath('userData',profile);
+}
+const STATE_FILE = app.isPackaged || guestPreview
   ? path.join(app.getPath("userData"), "window-state.json")
   : path.join(__dirname, "window-state.json");
 const APP_NAME = "manaDJ";
@@ -38,7 +44,7 @@ const APP_NAME = "manaDJ";
 // ensure-electron.sh patches; setName covers the rest (e.g. notifications).
 // userData defaults to appData/<name>, so pin it first — renaming must not
 // silently relocate the shell's profile (localStorage, window server state).
-app.setPath("userData", path.join(app.getPath("appData"), "manadj-desktop"));
+if (!guestPreview) app.setPath("userData", path.join(app.getPath("appData"), "manadj-desktop"));
 app.setName(APP_NAME);
 
 function argValue(argv, flag) {
@@ -250,7 +256,8 @@ function instrumentCrashSignals() {
   // software. A later crash entry gets diffed against this healthy snapshot.
   let gpuBaselineLogged = false;
   app.on("web-contents-created", (_event, wc) => {
-    forwardConsole(wc);
+    // Sign-in windows use isolated sessions. Keep Access redirects out of logs.
+    if (wc.session === session.defaultSession) forwardConsole(wc);
     wc.once("did-finish-load", () => {
       if (gpuBaselineLogged) return;
       gpuBaselineLogged = true;
@@ -518,6 +525,7 @@ function createWindow() {
     // Dark paint during navigation (splash → app) — never a white flash.
     backgroundColor: "#111111",
     webPreferences: {
+      additionalArguments: guestPreview ? ["--guest-preview"] : [],
       preload: path.join(__dirname, "preload.js"),
       // A DJ app must never have rAF/timers throttled while occluded:
       // audio would keep playing while UI clocks and waveforms stall.
@@ -529,6 +537,7 @@ function createWindow() {
   win.once("closed", disposeSpeech);
   const disposeFeedback = registerFeedbackCapture({ ipcMain, webContents: win.webContents, targetUrl: TARGET });
   const disposeCloud = registerCloudIpc({ ipcMain, webContents: win.webContents, app, safeStorage, shell,
+    guestPreview, guestRoot: process.env.MANADJ_DATA_DIR || (app.isPackaged ? path.join(app.getPath("appData"), "manaDJ") : null),
     getBackend: () => MANAGED ? backendHandle : null,
     getTargetURL: () => MANAGED && backendHandle ? backendHandle.url : TARGET });
   win.once("closed", disposeCloud);

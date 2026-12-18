@@ -13,7 +13,7 @@ PATH = "/api/_shell/cloud/prepare"
 def install_cloud_snapshot_route(app, token: str, database_path: Path | None):
     if not token:
         return
-    async def prepare(request: Request):
+    async def authorize(request: Request):
         try:
             peer = ip_address(request.client.host) if request.client else None
         except ValueError:
@@ -30,6 +30,8 @@ def install_cloud_snapshot_route(app, token: str, database_path: Path | None):
                 raise HTTPException(400, "Preparation takes no body")
         if database_path is None:
             raise HTTPException(409, "Personal SQLite source required")
+    async def prepare(request: Request):
+        await authorize(request)
         try:
             value = await run_in_threadpool(prepare_snapshot, database_path)
         except PreparationError as error:
@@ -38,3 +40,35 @@ def install_cloud_snapshot_route(app, token: str, database_path: Path | None):
                 headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
         return JSONResponse(value, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
     app.add_api_route(PATH, prepare, methods=["POST"], include_in_schema=False)
+
+    # Only the managed main process can request active audio by content hash.
+    active = {}
+
+    async def catalog(request: Request):
+        from .portable_library import portable_library
+        nonlocal active
+        await authorize(request)
+        snapshot, paths, _ = await run_in_threadpool(portable_library, database_path)
+        active = paths
+        return JSONResponse(snapshot, headers={"Cache-Control": "no-store"})
+
+    async def audio(request: Request, digest: str):
+        from fastapi.responses import FileResponse
+        await authorize(request)
+        if digest not in active:
+            raise HTTPException(404)
+        return FileResponse(active[digest], media_type="application/octet-stream",
+                            headers={"Cache-Control": "no-store"})
+
+    app.add_api_route("/api/_shell/cloud/catalog", catalog, methods=["POST"], include_in_schema=False)
+    app.add_api_route("/api/_shell/cloud/audio/{digest}", audio, methods=["POST"], include_in_schema=False)
+
+    async def guest(request: Request):
+        from .guest_library import install_managed
+        await authorize(request)
+        try:
+            return await run_in_threadpool(install_managed, database_path)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(409, "Check the download and use an empty library") from exc
+
+    app.add_api_route("/api/_shell/cloud/guest", guest, methods=["POST"], include_in_schema=False)

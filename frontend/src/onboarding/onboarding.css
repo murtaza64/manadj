@@ -267,3 +267,10 @@
   .onboarding-path { flex-wrap: wrap; }
   .onboarding-path input { min-width: 0; }
 }
+
+.invite-progress { display:grid; gap:12px; padding:16px 0; }
+.invite-progress progress { width:100%; height:10px; accent-color:var(--accent); }
+.invite-progress [role=status] { display:flex; align-items:center; gap:10px; }
+.invite-progress [role=status] span { width:16px; height:16px; border-radius:50%; border:2px solid var(--surface1); border-top-color:var(--accent); animation:invite-spin .8s linear infinite; }
+@keyframes invite-spin { to { transform:rotate(360deg) } }
+@media (prefers-reduced-motion:reduce) { .invite-progress [role=status] span { animation:none } }

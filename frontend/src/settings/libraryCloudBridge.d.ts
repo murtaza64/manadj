@@ -10,6 +10,10 @@ interface LibraryCloudSnapshot { snapshotId: string; state: string; bytes: numbe
 type LibraryCloudSnapshotsResult = { ok: true; value: LibraryCloudSnapshot[] } | { ok: false; error: string };
 type LibraryCloudDeleteResult = { ok: true; value: { deleted: { snapshotId: string; parts: number; bytes: number }; snapshots: LibraryCloudSnapshot[] } } | { ok: false; error: string };
 interface LibraryCloudBridge {
+  guestPreview?: boolean;
+  onMusicProgress?(callback: (done:number,total:number)=>void): ()=>void;
+  receiveMusic?(): Promise<{ok:true;value:{tracks:number}} | {ok:false;error:string}>;
+  publishMusic?(): Promise<{ ok: true; value: { tracks: number; uploaded: number } } | { ok: false; error: string }>;
   continuousStart?(group: string): Promise<LibraryCloudResult>;
   continuousStop?(): Promise<LibraryCloudResult>;
   state(): Promise<LibraryCloudResult>;

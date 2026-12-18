@@ -104,3 +104,11 @@ popover so it stays reachable above modal dialogs without inerting them):
   the evidence and outcome uncertainty instead of risking duplicate actions.
 - Application map and initial standing-lane designation. Preserve the agreed
   seven areas in agent guidance; do not fabricate live session assignments.
+
+## Windows tester preview
+
+Tell DJ REROLL lets a tester copy a note with the build version, copy a marked
+app screenshot, or save the PNG for an existing private chat. Sharing is
+manual. The same control appears during first run. No login is needed.
+
+Port: never (this preview replaces the desktop GitHub queue in a Windows distribution only).

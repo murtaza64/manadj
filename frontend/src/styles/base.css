@@ -29,6 +29,30 @@ input {
   border-radius: var(--radius);
 }
 
+/* Dark scrollbars app-wide (Chromium's default is light on this dark UI).
+   ::-webkit-scrollbar rather than scrollbar-color: setting scrollbar-color
+   disables these pseudo-elements, which components (TrackRow, Player)
+   use to hide or restyle their own scrollbars — their rules still win. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: var(--mantle);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--surface1);
+  border: 2px solid var(--mantle);
+  border-radius: 5px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--surface2);
+}
+
 h1, h2, h3, h4, h5, h6 {
   font-weight: bold;
 }

@@ -34,6 +34,7 @@ Usage (on Windows):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -71,8 +72,10 @@ from build_dmg import (  # noqa: E402  (shared release helpers)
 
 WIN = BUILD / "win"
 OUT = BUILD / "out"
-BTBN_RELEASES = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest"
-BTBN_ASSET_RE = re.compile(r"^ffmpeg-n(\d+)\.(\d+)(?:\.\d+)?-latest-win64-lgpl-\d+\.\d+\.zip$")
+# Pin the numbered Windows LGPL build. The rolling release can be
+# temporarily empty while upstream replaces its assets.
+FFMPEG_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-12-12-49/ffmpeg-n9.1-34-g0cad0744d7-win64-lgpl-9.1.zip"
+FFMPEG_SHA256 = "39fc7e86b05426e7e08504da5435dec69f64ae70f1d00205850b12ef3e48d0ac"
 ELECTRON_ZIP = "https://github.com/electron/electron/releases/download/v{v}/electron-v{v}-win32-x64.zip"
 RCEDIT_URL = "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe"
 ISCC_CANDIDATES = [
@@ -120,21 +123,10 @@ def fetch_ffmpeg() -> Path:
     if (dest / "ffmpeg.exe").exists() and (dest / "ffprobe.exe").exists():
         print("  cached")
         return dest
-    req = urllib.request.Request(BTBN_RELEASES, headers={"User-Agent": "manadj-build"})
-    token = os.environ.get("GITHUB_TOKEN")
-    if token:
-        req.add_header("Authorization", f"Bearer {token}")
-    with urllib.request.urlopen(req) as resp:
-        assets = json.load(resp)["assets"]
-    # Highest numbered release branch (n8.0 > n7.1), never the master snapshot.
-    candidates = sorted(
-        ((tuple(int(x) for x in m.groups()), a) for a in assets if (m := BTBN_ASSET_RE.match(a["name"]))),
-        key=lambda t: t[0],
-    )
-    if not candidates:
-        sys.exit("no ffmpeg-n*-latest-win64-lgpl-*.zip asset in BtbN's latest release")
-    asset = candidates[-1][1]
-    zip_path = download(asset["browser_download_url"], BUILD / asset["name"])
+    zip_path = download(FFMPEG_URL, BUILD / FFMPEG_URL.rsplit("/", 1)[1])
+    with zip_path.open("rb") as archive:
+        if hashlib.file_digest(archive, "sha256").hexdigest() != FFMPEG_SHA256:
+            sys.exit("Windows FFmpeg archive checksum mismatch")
     dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(zip_path) as zf:
         for name in zf.namelist():

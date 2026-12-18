@@ -19,7 +19,9 @@ def configs(key, settings):
         s = dict(settings)
         if key == 'project':
             s.update(SWIFT_OPTIMIZATION_LEVEL='-Onone' if name == 'Debug' else '-O', DEBUG_INFORMATION_FORMAT='dwarf' if name == 'Debug' else 'dwarf-with-dsym', ENABLE_TESTABILITY='YES' if name == 'Debug' else 'NO')
-            if name == 'Debug': s['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = 'DEBUG $(inherited)'
+            if name == 'Debug':
+                s['SWIFT_ACTIVE_COMPILATION_CONDITIONS'] = 'DEBUG $(inherited)'
+                s['ONLY_ACTIVE_ARCH[sdk=iphonesimulator*]'] = 'YES'
         ids.append(add(f'{key}.{name}', 'XCBuildConfiguration', buildSettings=s, name=name))
     return add(key + '.configlist', 'XCConfigurationList', buildConfigurations=ids, defaultConfigurationIsVisible='0', defaultConfigurationName='Release')
 

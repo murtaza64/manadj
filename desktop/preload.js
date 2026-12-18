@@ -1,6 +1,14 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("manadjLibraryCloud", {
+  guestPreview: process.argv.includes("--guest-preview"),
+  receiveMusic: () => ipcRenderer.invoke("library-cloud:receiveMusic"),
+  onMusicProgress: listener => {
+    const update = (_,done,total) => listener(done,total);
+    ipcRenderer.on("library-cloud:progress",update);
+    return () => ipcRenderer.removeListener("library-cloud:progress",update);
+  },
+  publishMusic: () => ipcRenderer.invoke("library-cloud:publishMusic"),
   state: () => ipcRenderer.invoke("library-cloud:state"),
   continuousStart: (group) => ipcRenderer.invoke("library-cloud:continuousStart", group),
   continuousStop: () => ipcRenderer.invoke("library-cloud:continuousStop"),

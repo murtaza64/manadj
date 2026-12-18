@@ -56,10 +56,17 @@ struct WorkspaceView: View {
     @State private var fxTarget = 0
     @State private var fxBeatIndex = 3
     @State private var saved = false
+    @State private var yavers = false
+    @State private var privateCopy = MusicAccount.preview && (!UserDefaults.standard.bool(forKey: "hanzo-enrolled") || ProcessInfo.processInfo.arguments.contains("--preview-recipient"))
+    @State private var showInvitation = true
+
     private let fxBeats = [0.0625, 0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
     @State private var fxDepth = -0.5
     @State private var selected = 0
     @State private var sessionsOpen = false
+    @AppStorage("hanzo.tour.complete.v1") private var tourDone = false
+    @State private var showDesktop = false
+    @State private var notice: String?
     var body: some View {
         GeometryReader { geometry in
             let landscape = geometry.size.width > geometry.size.height
@@ -76,6 +83,10 @@ struct WorkspaceView: View {
                 }
                 .overlay(alignment: .top) {
                     if let issue = model.historyError { Text(issue).font(Ink.font(11)).padding(8).background(Ink.crust).padding(.top, 50).onTapGesture { model.historyError = nil } }
+                    if model.activeMusic == .recipient && !tourDone && !keyboardOpen && !settings && !feedback.active {
+                        HanzoCoach(browsing: browsing, desktop: { showDesktop = true }, skip: { tourDone = true })
+                            .padding(.horizontal, 8).padding(.top, landscape ? 0 : 43)
+                    }
                 }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardOpen = true }
@@ -89,7 +100,25 @@ struct WorkspaceView: View {
         .sheet(isPresented: $sessionsOpen) {
             SessionHistoryView(archive: model.sessionArchive).environmentObject(model)
         }
+        .sheet(isPresented: $showDesktop) { HanzoDesktopGuide() }
         .sheet(isPresented: $saved) { SettingsView().environmentObject(model) }
+        .fullScreenCover(isPresented: $privateCopy, onDismiss: { showInvitation = false }) {
+            CopyBrowser(welcome: showInvitation) {
+                if ProcessInfo.processInfo.arguments.contains("--hanzo-fixture") { tourDone = false }
+                if MusicAccount.preview { UserDefaults.standard.set(true, forKey: "hanzo-enrolled") }
+                browsing = false
+            }
+        }
+        .sheet(isPresented: $model.musicLogin) {
+            if let account = model.activeMusic {
+                MusicLogin(account: account, complete: model.resumeMusic)
+            }
+        }
+        .sheet(isPresented: $yavers) { TuneExchange() }
+        .onOpenURL { url in
+            if url.absoluteString == "earth.murtaza.manadj.ios://copy" || (MusicAccount.preview && url.absoluteString == "earth.murtaza.manadj.preview://copy") { showInvitation = true; privateCopy = true }
+            if url.absoluteString == "earth.murtaza.manadj.ios://yavers" { yavers = true }
+        }
         .alert("manaDJ", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK", role: .cancel) { model.error = nil }
         } message: { Text(model.error ?? "") }
@@ -253,6 +282,7 @@ struct WorkspaceView: View {
 
     private var browseKey: some View {
         Button("BROWSE") {
+
             #if DEBUG
             browseActionCount += 1
             print("BROWSE_ACTION begin count=\(browseActionCount) browsing=\(browsing) settings=\(settings) uptime=\(ProcessInfo.processInfo.systemUptime)")
@@ -279,7 +309,7 @@ struct WorkspaceView: View {
         return Library(snapshot).query(query)
     }
     private var library: some View {
-        LibraryBrowser(onClose: { withAnimation { browsing = false } }, onDrawerPull: { distance in
+        LibraryBrowser(onExchange: { yavers = true }, onClose: { withAnimation { browsing = false } }, onDrawerPull: { distance in
             var transaction = Transaction(); transaction.disablesAnimations = true
             withTransaction(transaction) { browserDrag = distance }
         }, onDrawerRelease: { distance, velocity in

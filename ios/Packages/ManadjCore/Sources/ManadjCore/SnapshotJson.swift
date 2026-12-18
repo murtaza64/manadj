@@ -56,7 +56,8 @@ public enum SnapshotJson {
         let playlists: [Playlist] = array(root, "playlists").compactMap { entry in
             guard let id = entry["id"] as? Int, let name = entry["name"] as? String else { return nil }
             let ids = (entry["track_ids"] as? [Any] ?? []).compactMap { ($0 as? NSNumber)?.intValue }
-            return Playlist(id: id, name: name, color: str(entry, "color"), displayOrder: int(entry, "display_order") ?? 0, trackIds: ids)
+            return Playlist(id: id, name: name, color: str(entry, "color"), displayOrder: int(entry, "display_order") ?? 0, trackIds: ids,
+                            createdAt: str(entry, "created_at"), updatedAt: str(entry, "updated_at"))
         }
 
         let links: [(Int, Int)] = (root["links"] as? [Any] ?? []).compactMap { pair in

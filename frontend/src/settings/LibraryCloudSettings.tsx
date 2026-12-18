@@ -17,6 +17,7 @@ const messages: Record<string, string> = {
 };
 export default function LibraryCloudSettings() {
   const bridge = window.manadjLibraryCloud;
+  const [musicStatus, setMusicStatus] = useState("");
   const [state, setState] = useState<LibraryCloudSummary>(EMPTY);
   const [group, setGroup] = useState('');
   const [snapshots, setSnapshots] = useState<LibraryCloudSnapshot[] | null>(null);
@@ -65,6 +66,24 @@ export default function LibraryCloudSettings() {
   }
   const review = state.upload, canUpload = enabled && connected && ['review', 'failed'].includes(review.phase) && !!review.reviewID && !!review.reviewedSha256;
   return <>
+    {bridge?.publishMusic && <section className="settings-fields">
+      <h2>Cloud sync · iPhone</h2>
+      <p>Publish the active library, including audio, playlists, tags, grids and cues, to your private owner account. This updates the owner catalog only. Shared copies stay unchanged.</p>
+      <p>Sign in with your owner email. Then open Bring your library on iPhone and choose Sync my cloud library.</p>
+      <button className="btn btn-primary" disabled={busy} onClick={async () => {
+        setBusy(true); setMusicStatus('Sign in to sync. Keep manaDJ open while tracks are checked.');
+        try {
+          const result = await bridge.publishMusic!();
+          setMusicStatus(result.ok ? `Published ${result.value.tracks} tracks · ${result.value.uploaded} new audio files.` :
+            result.error === 'cloud_snapshot_limit' ? 'Sync supports up to 40 new files per update and 95 MiB per file.' :
+            messages[result.error] ?? 'Sync failed. Check the connection and try again.');
+        } catch { setMusicStatus('Desktop connection unavailable.'); }
+        finally { setBusy(false); }
+      }}>Sync to my iPhone</button>
+      {busy && musicStatus && <button onClick={() => void bridge.cancel()}>Cancel sync</button>}
+      <p role="status">{musicStatus}</p>
+    </section>}
+    {(!bridge?.publishMusic || enabled) && <>
     <div className="settings-section-heading"><div><h2>Private metadata snapshots</h2>
       <p>Library metadata and local mixing history. No audio or stems. Not playback or sync.</p></div></div>
     <div className="settings-fields">
@@ -120,5 +139,6 @@ export default function LibraryCloudSettings() {
         <button className="btn btn-secondary" onClick={() => void act(() => bridge!.cancel())}>Cancel</button></div>}
       {error && <p role="alert" className="settings-hint">{error}</p>}
     </div>
+    </>}
   </>;
 }

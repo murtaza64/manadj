@@ -21,8 +21,9 @@
 <key>UIAppFonts</key><array><string>UbuntuMono-Regular.ttf</string><string>UbuntuMono-Bold.ttf</string></array>
 <key>NSMicrophoneUsageDescription</key><string>Record your narration only after you tap Rec or Live in feedback. Rec drafts can be reviewed or discarded before sharing; Live sends transcribed text, never audio, to your paired desktop.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Transcribe your feedback on this device into text. No speech-service upload is used.</string>
-<key>NSBonjourServices</key><array><string>_manadj._tcp</string></array>
-<key>NSLocalNetworkUsageDescription</key><string>Connect to your manaDJ desktop to pair and download your library and audio for offline DJing.</string>
+<key>NSBonjourServices</key><array><string>_manadj._tcp</string><string>_manadj-loan._tcp</string></array>
+<key>NSCameraUsageDescription</key><string>Scan a friend’s manaDJ QR code to borrow a track on the same Wi-Fi.</string>
+<key>NSLocalNetworkUsageDescription</key><string>Sync with your desktop or borrow selected tracks from a friend over Wi-Fi.</string>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
 <key>ITSAppUsesNonExemptEncryption</key><false/>
 </dict></plist>

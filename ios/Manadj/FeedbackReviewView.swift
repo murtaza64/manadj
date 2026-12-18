@@ -14,6 +14,8 @@ struct FeedbackReviewView: View {
     @State private var cloudDraft: FeedbackDraft?
     let queueConnection: DesktopConnection?
     @State private var showOutbox = false
+    @State private var directShare: DirectFeedback?
+    @State private var choosingShare = false
 
     let onClose: () -> Void
     @State private var includeVoice = true
@@ -207,6 +209,31 @@ struct FeedbackReviewView: View {
                                 }.frame(maxHeight: min(210, geometry.size.height * 0.3))
                             }
                         }
+                        if outcome == nil {
+                            Button {
+                                editing = false
+                                choosingShare = true
+                            } label: {
+                                Label("Tell DJ REROLL", systemImage: "square.and.arrow.up")
+                                    .font(Ink.font(14, bold: true)).frame(maxWidth: .infinity, minHeight: 44)
+                            }
+                            .foregroundStyle(Ink.accent)
+                            .disabled(submitting || (trimmedTitle.isEmpty && !(includeScreenshot && capture.screenshot != nil)))
+                            .accessibilityIdentifier("feedback-direct-share")
+                            .confirmationDialog("Choose what to share", isPresented: $choosingShare, titleVisibility: .visible) {
+                                if !trimmedTitle.isEmpty {
+                                    Button("Note only") { directShare = DirectFeedback(note: details, image: nil) }
+                                }
+                                if includeScreenshot, let image = capture.screenshot {
+                                    Button(trimmedTitle.isEmpty ? "Marked screenshot" : "Note and marked screenshot") {
+                                        directShare = DirectFeedback(note: details, image: FeedbackCanvasView.flatten(image, strokes: strokes, selection: selectedPoint))
+                                    }
+                                }
+                                Button("Cancel", role: .cancel) {}
+                            } message: {
+                                Text("Choose our chat in the share sheet. Check the screenshot for private details. No voice recording or diagnostics are attached.")
+                            }
+                        }
                         if cloudAllowed, queueDirectory != nil { Button("REVIEW PRIVATE CLOUD SEND") { editing = false; cloudDraft = makeDraft() }.font(Ink.font(10)).disabled(submitting || trimmedTitle.isEmpty) }
                         HStack {
                             if queueDirectory != nil { Button("SAVED") { editing = false; showOutbox = true }.font(Ink.font(10)).accessibilityIdentifier("feedback-open-outbox") }
@@ -229,6 +256,9 @@ struct FeedbackReviewView: View {
             }
         }
         .sheet(isPresented: Binding(get: { cloudDraft != nil }, set: { if !$0 { cloudDraft = nil } })) { if let cloudDraft, let queueDirectory { CloudFeedbackReview(draft: cloudDraft, directory: queueDirectory.appendingPathComponent("cloud-v2")) } }
+        .sheet(item: $directShare) { share in
+            DirectFeedbackSheet(share: share)
+        }
         .sheet(isPresented: $showOutbox) { if let queueDirectory { FeedbackOutboxView(directory: queueDirectory, connection: queueConnection) } }
         .accessibilityElement(children: .contain).accessibilityIdentifier("feedback-review")
         .onDisappear { player?.stop() }
@@ -288,4 +318,26 @@ struct FeedbackReviewView: View {
             submitting = false
         }
     }
+}
+
+/// Separate from FeedbackDraft so voice, diagnostics, destinations and
+/// credentials cannot end up in a chat attachment.
+private struct DirectFeedback: Identifiable {
+    let id = UUID()
+    let note: String
+    let image: UIImage?
+}
+
+private struct DirectFeedbackSheet: UIViewControllerRepresentable {
+    let share: DirectFeedback
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        var items: [Any] = []
+        let note = share.note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty { items.append(note) }
+        if let image = share.image { items.append(image) }
+        return UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }

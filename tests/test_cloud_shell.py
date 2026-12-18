@@ -67,3 +67,19 @@ def test_preparation_error_returns_code_not_sqlite_path_or_label(monkeypatch):
     assert result.status_code==409
     assert result.json()=={"error":"cloud_metadata_text_limit"}
     assert result.headers["cache-control"]=="no-store"
+
+
+def test_only_active_audio_after_authorized_catalog(monkeypatch, tmp_path):
+    import backend.portable_library as portable
+    music = tmp_path / "demo.wav"
+    music.write_bytes(b"demo")
+    monkeypatch.setattr(portable, "portable_library", lambda _: ({"tracks":[]}, {"abc":str(music)}, {}))
+    c, _ = client(monkeypatch)
+    headers = {"x-manadj-shell-token":"synthetic-shell"}
+    path = "/api/_shell/cloud/"
+    assert c.post(path+"catalog").status_code == 403
+    assert c.post(path+"audio/abc", headers=headers).status_code == 404
+    assert c.post(path+"catalog", headers=headers).json() == {"tracks":[]}
+    assert c.post(path+"audio/abc").status_code == 403
+    assert c.post(path+"audio/other", headers=headers).status_code == 404
+    assert c.post(path+"audio/abc", headers=headers).content == b"demo"

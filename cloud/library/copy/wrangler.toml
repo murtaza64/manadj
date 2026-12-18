@@ -1,0 +1,13 @@
+name = "manadj-copy"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+[observability]
+enabled = false
+
+[vars]
+CATALOG = "99a6bca1b48e9afa38fbc0186eff67d2ac96cf2c548a10e9a646f28be4b587ff"
+[[r2_buckets]]
+binding = "AUDIO"
+bucket_name = "manadj-original-audio"

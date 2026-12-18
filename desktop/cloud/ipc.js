@@ -9,7 +9,7 @@ const { prepareFromManagedBackend } = require('./source');
 const target = require('./target');
 const { ContinuousSync, managedSync } = require('./continuous');
 function registerCloudIpc({ ipcMain, webContents, app, safeStorage, shell, getBackend,
-  getTargetURL, connection: suppliedConnection, upload: suppliedUpload }) {
+  getTargetURL, guestPreview = false, guestRoot, connection: suppliedConnection, upload: suppliedUpload }) {
   const connection = suppliedConnection || new CloudConnection({ config: target,
     store: new EncryptedTokenStore({ directory: path.join(app.getPath('userData'), 'library-cloud'), safeStorage,
       audience: target.resource }), openExternal: value => shell.openExternal(value) });
@@ -26,6 +26,24 @@ function registerCloudIpc({ ipcMain, webContents, app, safeStorage, shell, getBa
     });
   };
   const none = args => { if (args.length) throw new CloudFailure('cloud_request_invalid'); };
+  let publishing;
+  register("receiveMusic", async (...args) => {
+    none(args);
+    if (publishing) throw new CloudFailure("cloud_connection_busy");
+    publishing = new AbortController();
+    try {
+      return await require("./guest").receive(getBackend(), guestRoot, guestPreview, publishing.signal,
+        (done,total) => webContents.send("library-cloud:progress",done,total));
+    } finally { publishing = undefined; }
+  });
+  register("publishMusic", async (...args) => {
+    if (guestPreview) throw new CloudFailure("cloud_request_invalid");
+    none(args);
+    if (publishing) throw new CloudFailure("cloud_connection_busy");
+    publishing = new AbortController();
+    try { return await require("./music").publishMusic(getBackend(), AbortSignal.any([publishing.signal, AbortSignal.timeout(900000)])); }
+    finally { publishing = undefined; }
+  });
   register('state', (...args) => { none(args); return state(); });
   register('connect', async (...args) => { none(args); continuous.stop(); upload.clear(); await connection.connect(); return state(); });
   register('resume', async (...args) => { none(args); continuous.stop(); upload.clear(); await connection.resume(); return state(); });
@@ -51,10 +69,10 @@ function registerCloudIpc({ ipcMain, webContents, app, safeStorage, shell, getBa
       throw new CloudFailure('cloud_request_invalid');
     upload.clear(); // A cleared local review never claims cloud deletion; this does.
     return deleteSnapshot(connection, args[0].snapshotId); });
-  register('cancel', (...args) => { none(args); continuous.stop(); upload.cancel();
+  register('cancel', (...args) => { none(args); publishing?.abort(); continuous.stop(); upload.cancel();
     if (connection.publicState().phase === 'connecting') connection.cancel();
     return state(); });
-  const cancelWork = () => { continuous.stop(); upload.cancel(); connection.cancel(); };
+  const cancelWork = () => { publishing?.abort(); continuous.stop(); upload.cancel(); connection.cancel(); };
   // Hash/history routing and child frames do not replace the trusted renderer.
   const navigated = (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame === true && isInPlace === false) cancelWork();

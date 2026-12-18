@@ -4,6 +4,15 @@ import ManadjCore
 
 struct LibraryBrowser: View {
     @EnvironmentObject var model: AppModel
+    @State private var desktopSetup = false
+    @State private var ownerOpen = false
+    @State private var setupOwner = false
+    @State private var setupCopy = false
+    @State private var editingCopy: LibraryTrack?
+    @State private var copyOpen = false
+    @State private var nearby = false
+    private var empty: Bool { model.browserSnapshot?.tracks.isEmpty ?? true }
+    var onExchange: () -> Void = {}
     var onClose: () -> Void = {}
     var onDrawerPull: (CGFloat) -> Void = { _ in }
     var onDrawerRelease: (CGFloat, CGFloat) -> Void = { _, _ in }
@@ -51,14 +60,28 @@ struct LibraryBrowser: View {
     @State private var firstRowTiming = "awaiting first row"
     @State private var panDiagnostic = "probe=not-reported"
     private var taskId: String {
-        "\(model.libraryVersion)|\(model.downloaded.count)|\(search)|\(source.key)|\(sort.rawValue)|\(downloadedOnly)|\(tags.sorted())|\(bpmCenter ?? -1)|\(energy)|\(tagMatch == .all)|\(followKey)"
+        "\(model.libraryVersion)|\(model.browserDownloaded.count)|\(search)|\(source.key)|\(sort.rawValue)|\(downloadedOnly)|\(tags.sorted())|\(bpmCenter ?? -1)|\(energy)|\(tagMatch == .all)|\(followKey)"
     }
     var body: some View {
         VStack(spacing: 0) {
-            if !playlistMenu {
+            if !playlistMenu && !empty {
             VStack(spacing: 2) {
                 HStack(spacing: 8) {
                     Button("← A") { model.loadTarget = 0 }.foregroundStyle(Ink.decks[0]).frame(minWidth: 44, minHeight: 44)
+                    Menu {
+                        if model.activeMusic == .recipient {
+                            Button("Set up Desktop") { model.desktopGuide = true }
+                        }
+                        if model.activeMusic != nil {
+                            Button("Use local library") { model.activateMusic(nil, nil); navigate(.collection) }
+                        }
+                        if model.activeMusic != .recipient {
+                            Button("My cloud library") { ownerOpen = true }
+                            Button("REROLL’s library") { copyOpen = true }
+                        }
+                        Button("Share a tune", action: onExchange)
+                        Button("Nearby sharing") { nearby = true }
+                    } label: { Image(systemName: "ellipsis.circle").frame(width: 44, height: 44) }.accessibilityLabel("Library actions")
                     Text("SWIPE A TRACK TO LOAD").font(Ink.font(9, bold: true)).foregroundStyle(Ink.muted).lineLimit(1).minimumScaleFactor(0.7)
                     Spacer(minLength: 0)
                     Button("B →") { model.loadTarget = 1 }.foregroundStyle(Ink.decks[1]).frame(minWidth: 44, minHeight: 44)
@@ -95,7 +118,7 @@ struct LibraryBrowser: View {
                 if !keyboardOpen {
                     HStack(spacing: 6) {
                         Button { playlistMenu = true; searchFocused = false } label: {
-                            HStack(spacing: 4) { Text(playlist.map { id in model.snapshot?.playlists.first { $0.id == id }?.name ?? "Playlists" } ?? "Playlists").lineLimit(1); Image(systemName: "chevron.right").font(.system(size: 8)) }
+                            HStack(spacing: 4) { Text(playlist.map { id in model.browserSnapshot?.playlists.first { $0.id == id }?.name ?? "Playlists" } ?? "Playlists").lineLimit(1); Image(systemName: "chevron.right").font(.system(size: 8)) }
                         }.buttonStyle(LibraryChipStyle(active: playlist != nil)).accessibilityIdentifier("browse-playlists")
                         Button { followEnabled.toggle() } label: { Text("FOLLOW").lineLimit(1) }
                             .buttonStyle(LibraryChipStyle(active: followEnabled)).accessibilityValue(followEnabled ? "On" : "Off").accessibilityIdentifier("browse-follow")
@@ -118,7 +141,7 @@ struct LibraryBrowser: View {
                                 .accessibilityLabel("Browse tag categories").accessibilityIdentifier("browse-tag-categories")
                             ScrollView(.horizontal, showsIndicators: true) {
                                 HStack(spacing: 5) {
-                                    ForEach(model.snapshot?.tags ?? [], id: \.id) { tag in
+                                    ForEach(model.browserSnapshot?.tags ?? [], id: \.id) { tag in
                                         Button { if tags.contains(tag.id) { tags.remove(tag.id) } else { tags.insert(tag.id) } } label: {
                                             TagBadge(tag: tag, active: tags.contains(tag.id))
                                                 .frame(minHeight: 44).contentShape(Rectangle())
@@ -134,9 +157,9 @@ struct LibraryBrowser: View {
                             HStack(spacing: 6) {
                                 Button("ON PHONE") { downloadedOnly.toggle() }.buttonStyle(LibraryChipStyle(active: downloadedOnly))
                                 Button(bpmCenter.map { String(format: "BPM %.0f ±6", $0) } ?? "BPM ≈ SELECTED") {
-                                    if bpmCenter != nil { bpmCenter = nil } else { bpmCenter = model.snapshot?.tracks.first { $0.id == selectedTrack }?.bpm }
+                                    if bpmCenter != nil { bpmCenter = nil } else { bpmCenter = model.browserSnapshot?.tracks.first { $0.id == selectedTrack }?.bpm }
                                 }.buttonStyle(LibraryChipStyle(active: bpmCenter != nil)).accessibilityLabel("BPM filter")
-                                    .disabled(bpmCenter == nil && model.snapshot?.tracks.first { $0.id == selectedTrack }?.bpm == nil)
+                                    .disabled(bpmCenter == nil && model.browserSnapshot?.tracks.first { $0.id == selectedTrack }?.bpm == nil)
                                 Menu(energy == 0 ? "ENERGY" : "ENERGY \(energy)") { Button("Any energy") { energy = 0 }; ForEach(1...5, id: \.self) { n in Button("Energy \(n)") { energy = n } } }.buttonStyle(LibraryChipStyle(active: energy > 0))
                                 Button("RESET") { tags = []; bpmCenter = nil; energy = 0 }.buttonStyle(LibraryChipStyle()).accessibilityLabel("Reset library filters")
                             }.frame(minHeight: 44)
@@ -144,17 +167,33 @@ struct LibraryBrowser: View {
                     }
                 }
                 HStack {
-                    Text("\(rows.count) \(rows.count == 1 ? "track" : "tracks") · \(model.downloaded.count) downloaded")
+                    Text("\(rows.count) \(rows.count == 1 ? "track" : "tracks") · \(model.browserDownloaded.count) downloaded")
                         .accessibilityIdentifier("browse-count")
                     if followEnabled { Text("Follow " + referenceDecks.map { Ink.deckName($0.index) }.joined(separator: "+")) }
-                    if case let .tag(id) = source { Button((model.snapshot?.tags.first { $0.id == id }?.name ?? "Tag") + " ×") { navigate(.collection) }.accessibilityLabel("Clear browsed tag") }
+                    if case let .tag(id) = source { Button((model.browserSnapshot?.tags.first { $0.id == id }?.name ?? "Tag") + " ×") { navigate(.collection) }.accessibilityLabel("Clear browsed tag") }
                     Spacer()
                     if filtering || model.busy { ProgressView().controlSize(.small) }
                 }.font(Ink.font(11)).foregroundStyle(Ink.muted)
             }.padding(.horizontal, 8).padding(.vertical, 4).background(Ink.panel)
             }
-            if model.snapshot == nil {
-                ContentUnavailableView("Bring your library", systemImage: "desktopcomputer", description: Text("Open manaDJ desktop → Settings → Phone sync. Pair this iPhone in Settings, then sync. Or import audio from Files on the Perform screen."))
+            if empty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("Get music").font(.title2.bold())
+                            Spacer()
+                            Button("Close", action: onClose).frame(minHeight: 44).accessibilityIdentifier("browser-close")
+                        }
+                        Button { desktopSetup = true } label: {
+                            Label("Bring your library", systemImage: "desktopcomputer").frame(maxWidth: .infinity, minHeight: 44)
+                        }.buttonStyle(.borderedProminent).tint(Ink.accent).foregroundStyle(Ink.base).accessibilityIdentifier("bring-library")
+                        Text("Add tracks on desktop, sync your collection or open a private copy.").foregroundStyle(Ink.muted)
+                        Button { nearby = true } label: {
+                            Label("Scan QR code to link", systemImage: "qrcode.viewfinder").frame(maxWidth: .infinity, minHeight: 44)
+                        }.buttonStyle(.bordered).accessibilityIdentifier("nearby-open")
+                        Text("Borrow tracks from a friend on the same Wi-Fi.").foregroundStyle(Ink.muted)
+                    }.padding()
+                }
             } else if playlistMenu {
                 playlistPicker
             } else if rows.isEmpty && !filtering {
@@ -183,7 +222,7 @@ struct LibraryBrowser: View {
                             }.buttonStyle(.plain)
                                 .accessibilityLabel("Select " + track.title)
                                 .accessibilityValue(selectedTrack == track.id ? "Selected" : "Not selected")
-                            LibraryRow(track: track, downloaded: model.downloaded.contains(track.id), evidence: followLabels[track.id], selectedTags: tags, matchedDecks: followMatches[track.id] ?? []).environmentObject(model)
+                            LibraryRow(track: track, downloaded: model.browserDownloaded.contains(track.id), evidence: followLabels[track.id], selectedTags: tags, matchedDecks: followMatches[track.id] ?? []).environmentObject(model)
                         }
                     }
                     .onAppear {
@@ -196,7 +235,7 @@ struct LibraryBrowser: View {
                     }
                     .padding(.leading, 2).padding(.trailing, 8)
                     .overlay(alignment: .bottom) { Rectangle().fill(Ink.edge).frame(height: 0.5) }
-                    .contextMenu { if let bpm = track.bpm { Button("Match BPM ±6") { bpmCenter = bpm; filtersOpen = true } }; ForEach(0..<4) { index in Button("Load deck \(Ink.deckName(index))") { if model.load(track, deck: index) { searchFocused = false } } } }
+                    .contextMenu { if model.activeMusic == .recipient { Button("Cues & tags") { editingCopy = track } }; if let bpm = track.bpm { Button("Match BPM ±6") { bpmCenter = bpm; filtersOpen = true } }; ForEach(0..<4) { index in Button("Load deck \(Ink.deckName(index))") { if model.load(track, deck: index) { searchFocused = false } } } }
                 } }.scrollTargetLayout() }.scrollPosition(id: $topRow, anchor: .top).scrollDismissesKeyboard(.interactively)
                     .overlay(alignment: .topLeading) {
                         BrowserTopPull(changed: onDrawerPull, ended: onDrawerRelease, diagnostic: { panDiagnostic = $0 })
@@ -209,7 +248,37 @@ struct LibraryBrowser: View {
             .background(Ink.base)
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardOpen = true }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardOpen = false }
-            .task(id: taskId) { await filter() }
+            .task(id: taskId) {
+                if model.startDnB, let tag = model.browserSnapshot?.tags.first(where: { $0.name == "DnB" }) {
+                    model.startDnB = false
+                    navigate(.tag(tag.id))
+                }
+                await filter()
+            }
+            .sheet(isPresented: $model.desktopGuide) { HanzoDesktopGuide() }
+            .sheet(item: $editingCopy) { track in
+                CopyEditor(track: track, tags: model.browserSnapshot?.tags ?? [], store: model.libraryCopy) { model.musicSnapshot = $0 }
+            }
+            .sheet(isPresented: $nearby) { NearbyView(scanImmediately: empty) }
+            .sheet(isPresented: $ownerOpen) { CopyBrowser(account: .owner, onLoaded: { desktopSetup = false; onClose() }) }
+            .sheet(isPresented: $copyOpen) { CopyBrowser(onLoaded: { desktopSetup = false; onClose() }) }
+            .sheet(isPresented: $desktopSetup) {
+                NavigationStack {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text("On desktop, add audio files or import your existing collection. Open Settings → Library → Phone sync and turn it on.")
+                            Text("Join the same trusted Wi-Fi, choose your desktop and enter its code. Tap Sync after pairing. Desktop sync traffic is unencrypted.").foregroundStyle(Ink.muted)
+                            LANPairing(allowChange: true)
+                            Text(model.status).font(.caption)
+                            Divider()
+                            Button("Sync my cloud library") { setupOwner = true }.sheet(isPresented: $setupOwner) { CopyBrowser(account: .owner, onLoaded: { desktopSetup = false; onClose() }) }
+                            Button("Open a private library copy") { setupCopy = true }.sheet(isPresented: $setupCopy) { CopyBrowser(onLoaded: { desktopSetup = false; onClose() }) }.accessibilityIdentifier("open-copy")
+                            NavigationLink("Share a tune") { TuneExchange() }.frame(minHeight: 44)
+                        }.padding()
+                    }.navigationTitle("Bring your library").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("Done") { desktopSetup = false } }
+                }
+            }
             .onAppear {
                 guard !restored else { return }
                 restored = true
@@ -239,11 +308,11 @@ struct LibraryBrowser: View {
             NavigationStack {
                 List {
                     Button("All tracks") { navigate(.collection); categoryMenu = false }.accessibilityIdentifier("category-all-tracks")
-                    ForEach(model.snapshot?.categories ?? [], id: \.id) { category in
+                    ForEach(model.browserSnapshot?.categories ?? [], id: \.id) { category in
                         NavigationLink(category.name) {
-                            List((model.snapshot?.tags ?? []).filter { $0.categoryId == category.id }, id: \.id) { tag in
+                            List((model.browserSnapshot?.tags ?? []).filter { $0.categoryId == category.id }, id: \.id) { tag in
                                 Button { navigate(.tag(tag.id)); categoryMenu = false } label: {
-                                    HStack { TagBadge(tag: tag, active: tags.contains(tag.id)); Spacer(); Text("\(model.snapshot?.tracks.filter { $0.tagIds.contains(tag.id) }.count ?? 0)").foregroundStyle(Ink.muted) }.frame(minHeight: 44)
+                                    HStack { TagBadge(tag: tag, active: tags.contains(tag.id)); Spacer(); Text("\(model.browserSnapshot?.tracks.filter { $0.tagIds.contains(tag.id) }.count ?? 0)").foregroundStyle(Ink.muted) }.frame(minHeight: 44)
                                 }.accessibilityIdentifier("category-tag-\(tag.id)")
                             }.navigationTitle(category.name)
                         }.accessibilityIdentifier("tag-category-\(category.id)")
@@ -261,18 +330,43 @@ struct LibraryBrowser: View {
                 TextField("Search playlists", text: $playlistSearch).font(Ink.font(13)).textInputAutocapitalization(.never).autocorrectionDisabled().padding(10).background(Ink.crust).padding(.horizontal, 8)
                 List {
                     Button("All tracks") { navigate(.collection); playlistMenu = false }.listRowBackground(Ink.base).accessibilityIdentifier("source-collection")
-                    ForEach((model.snapshot?.playlists ?? []).filter { playlistSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(playlistSearch) }.sorted { $0.displayOrder < $1.displayOrder }) { playlist in
+                    ForEach((model.browserSnapshot?.playlists ?? []).filter { playlistSearch.isEmpty || $0.name.localizedCaseInsensitiveContains(playlistSearch) }.sorted { $0.displayOrder < $1.displayOrder }) { playlist in
                         Button { navigate(.playlist(playlist.id)); playlistMenu = false } label: {
                             // Denser rows with the playlist's own color (#600).
                             HStack(spacing: 8) {
                                 RoundedRectangle(cornerRadius: 2).fill(parseHexColor(playlist.color).map { Color(hex: Int($0)) } ?? Ink.edge).frame(width: 4, height: 22)
-                                Text(playlist.name).lineLimit(1); Spacer(minLength: 6)
+                                VStack(alignment: .leading, spacing: 1) {
+                                    Text(playlist.name).lineLimit(1)
+                                    if let dates = playlistDates(playlist) { Text(dates).font(Ink.font(10)).foregroundStyle(Ink.muted).lineLimit(1) }
+                                }
+                                Spacer(minLength: 6)
                                 Text("\(playlist.trackIds.count)").foregroundStyle(Ink.muted); Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Ink.muted)
-                            }.font(Ink.font(13)).frame(minHeight: 34)
+                            }.font(Ink.font(13)).frame(minHeight: 38)
                         }.listRowBackground(Ink.base).listRowInsets(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 12)).accessibilityIdentifier("source-playlist-\(playlist.id)").accessibilityValue("\(playlist.trackIds.count) tracks")
                     }
                 }.listStyle(.plain).scrollContentBackground(.hidden)
             }.background(Ink.base)
+        }
+        /// "2 Nov · upd 6 Nov" (year shown when not this year); nil when the desktop sent no dates.
+        private func playlistDates(_ p: Playlist) -> String? {
+            func day(_ iso: String?) -> Date? {
+                guard let iso else { return nil }
+                // Python isoformat: optional microseconds (ISO8601DateFormatter wants none or 3 digits).
+                var text = iso.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+                if !(text.hasSuffix("Z") || text.dropFirst(10).contains("+") || text.dropFirst(10).contains("-")) { text += "Z" }
+                return ISO8601DateFormatter().date(from: text)
+            }
+            func text(_ d: Date) -> String {
+                let sameYear = Calendar.current.isDate(d, equalTo: Date(), toGranularity: .year)
+                return d.formatted(sameYear ? .dateTime.day().month(.abbreviated) : .dateTime.day().month(.abbreviated).year())
+            }
+            let created = day(p.createdAt), updated = day(p.updatedAt)
+            switch (created, updated) {
+            case let (c?, u?) where !Calendar.current.isDate(c, inSameDayAs: u): return text(c) + " · upd " + text(u)
+            case let (c?, _): return text(c)
+            case let (nil, u?): return "upd " + text(u)
+            default: return nil
+            }
         }
         private func sortLabel(_ c: SortColumn) -> String {
             switch c {
@@ -289,7 +383,7 @@ struct LibraryBrowser: View {
             else if sort == .playOrder { sort = .dateAdded }
         }
         private func filter() async {
-            guard let snapshot = model.snapshot else { filteredRows = []; return }
+            guard let snapshot = model.browserSnapshot else { filteredRows = []; return }
             // Workspace already prepared this exact query off the main thread.
             // Reuse it when opening or returning to the unfiltered collection.
             if !initialRows.isEmpty && source == .collection && search.isEmpty && sort == .dateAdded
@@ -309,7 +403,7 @@ struct LibraryBrowser: View {
             let scope = source
             let sourceTag: Int? = { if case let .tag(id) = scope { return id }; return nil }()
             q.tagMatch = tagMatch
-            let offline = model.downloaded
+            let offline = model.browserDownloaded
             let references = followEnabled ? BrowseFollowPolicy.trackIds(referenceDecks) : []
             let shouldFollow = followEnabled
             let decks = referenceDecks
@@ -387,15 +481,15 @@ struct LibraryBrowser: View {
                 }
                 HStack(spacing: 6) {
                     if let waveform, !waveform.peaks.isEmpty {
-                        LibraryPreviewWave(waveform: waveform, track: track, styleJSON: model.snapshot?.settings["manadj.waveformStyles"]?.json, revision: model.libraryVersion)
+                        LibraryPreviewWave(waveform: waveform, track: track, styleJSON: model.browserSnapshot?.settings["manadj.waveformStyles"]?.json, revision: model.libraryVersion)
                             .accessibilityIdentifier("library-row-preview-\(track.id)")
                     } else {
-                        Text(track.previewRev == nil ? "No preview on desktop" : (previewChecked ? "Preview unavailable locally" : "Loading preview…"))
+                        Text(model.activeMusic != nil ? (downloaded ? "ON PHONE" : "LOAD TO SAVE") : track.previewRev == nil ? "No preview on desktop" : (previewChecked ? "Preview unavailable locally" : "Loading preview…"))
                             .font(Ink.font(8)).foregroundStyle(Ink.muted)
                             .frame(width: 110, height: 19)
                             .accessibilityIdentifier("library-row-preview-status-\(track.id)")
                     }
-                    TrackTagRail(track: track, allTags: model.snapshot?.tags ?? [], selected: selectedTags)
+                    TrackTagRail(track: track, allTags: model.browserSnapshot?.tags ?? [], selected: selectedTags)
                     Spacer(minLength: 0)
                     Text(track.durationSecs.map(Ink.clock) ?? "--:--").font(Ink.font(9)).foregroundStyle(Ink.muted)
                 }
@@ -548,5 +642,60 @@ private struct TrackTagRail: View {
             result.append(tag)
         }
         return result
+    }
+}
+
+/// A chat exchange. No account, library, clipboard read or upload required.
+struct TuneExchange: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var link = ""
+    @State private var note = ""
+    @State private var feedback = ""
+
+    private var track: String? {
+        let value = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.contains(where: { $0.isWhitespace }),
+              let url = URL(string: value), url.scheme?.lowercased() == "https",
+              let host = url.host, host.contains("."), url.user == nil, url.password == nil,
+              !url.path.isEmpty, url.path != "/" else { return nil }
+        return value
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text("One tune each.").font(.largeTitle.bold())
+                    Text("Which drum & bass tune would get you straight back on the dance floor? Send it to a friend and ask for one back.")
+                    TextField("Paste a public track link", text: $link)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("yavers-link")
+                    if !link.isEmpty && track == nil {
+                        Text("Use a full https:// link to a track.").foregroundStyle(Ink.warning)
+                    }
+                    TextField("What should I listen for? Try a timestamp.", text: $note, axis: .vertical)
+                    if let track {
+                        let message = ["My DnB pick", track, note.trimmingCharacters(in: .whitespacesAndNewlines), "Your turn. What would you play next?"].filter { !$0.isEmpty }.joined(separator: "\n")
+                        Text(message).font(.callout).textSelection(.enabled)
+                            .padding().frame(maxWidth: .infinity, alignment: .leading).background(Ink.panel)
+                        ShareLink(item: message) {
+                            Label("Share my pick", systemImage: "square.and.arrow.up").frame(maxWidth: .infinity, minHeight: 44)
+                        }.buttonStyle(.borderedProminent).tint(Ink.accent).foregroundStyle(Ink.base)
+                        .accessibilityIdentifier("yavers-share")
+                    }
+                    Divider()
+                    Text("Tell DJ REROLL").font(.title2.bold())
+                    Text("What would make you send a second tune? Choose Murt’s chat to share just this note.")
+                    TextField("Your feedback", text: $feedback, axis: .vertical)
+                        .accessibilityIdentifier("yavers-note")
+                    ShareLink(item: feedback.trimmingCharacters(in: .whitespacesAndNewlines)) {
+                        Label("Tell DJ REROLL", systemImage: "bubble.left").frame(minHeight: 44)
+                    }.disabled(feedback.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityIdentifier("yavers-tell")
+                }.textFieldStyle(.roundedBorder).padding()
+            }.scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Share a tune").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { dismiss() } }
+        }
     }
 }

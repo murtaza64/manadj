@@ -919,3 +919,66 @@ extension NativeAudioTests {
     }
 
 }
+
+extension NativeAudioTests {
+    func testIndependentCopyCueSlots() throws {
+        let input = Data(#"{"generated_at":"test","tracks":[{"hot_cues":[{"slot":1},{"slot":8}]}]}"#.utf8)
+        let once = try LibraryCopy.nativeCatalog(input)
+        let twice = try LibraryCopy.nativeCatalog(once)
+        let result = try XCTUnwrap(try JSONSerialization.jsonObject(with: twice) as? [String:Any])
+        let tracks = try XCTUnwrap(result["tracks"] as? [[String:Any]])
+        let cues = try XCTUnwrap(tracks.first?["hot_cues"] as? [[String:Int]])
+        XCTAssertEqual(cues.compactMap { $0["slot"] }, [0,7])
+    }
+
+    func testIndependentCopy() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let src = dir.appendingPathComponent("src")
+        let audio = src.appendingPathComponent("audio")
+        try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        let catalog = """
+        {"version":1,"tag_categories":[],"tags":[],"playlists":[],"tracks":[{"id":1,"title":"Test","file_name":"track.mp3","filesize_bytes":3,"audio_rev":"\(hash)","duration_secs":60,"main_cue":5,"tag_ids":[3],"hot_cues":[{"slot":0,"time":1,"label":"start"}]}]}
+        """
+        try Data(catalog.utf8).write(to: src.appendingPathComponent("catalog.json"))
+        let file = audio.appendingPathComponent(hash)
+        try Data("bad".utf8).write(to: file)
+        let copy = LibraryCopy(root: dir.appendingPathComponent("copy"))
+        XCTAssertThrowsError(try copy.install(from: src))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.root.path))
+        try Data("abc".utf8).write(to: file)
+        _ = try copy.install(from: src)
+        _ = try copy.save(id: 1,cue: 12,tags: [8],slots: [0:3])
+        let edited = try XCTUnwrap(copy.read().tracks.first)
+        XCTAssertEqual(edited.mainCue,12)
+        XCTAssertEqual(edited.hotCues.first?.time,3)
+        XCTAssertEqual(edited.hotCues.first?.label,"start")
+        XCTAssertEqual(edited.tagIds,[8])
+        XCTAssertEqual(try LibraryCopy(root: src).read().tracks.first?.mainCue,5)
+        XCTAssertThrowsError(try copy.install(from: src))
+        XCTAssertThrowsError(try copy.save(id: 1,cue: 61,tags: [],slots: [:]))
+    }
+
+    func testNearbyLoan() throws {
+        let code = NearbyCode()
+        XCTAssertNil(NearbyCode("https://example.org"))
+        let guest = try XCTUnwrap(NearbyCode(code.text))
+        let name = UUID().uuidString
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name+".mp3")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = Data([10,2,3,10,4])
+        try bytes.write(to: url)
+        let packet = try Loan.seal(url: url,title: name,key: code.key)
+        XCTAssertThrowsError(try Loan.receive(packet,key: NearbyCode().key))
+        try Loan.receive(packet,key: guest.key)
+        let loan = try XCTUnwrap(Loan.current().first { $0.title == name })
+        defer {
+            try? FileManager.default.removeItem(at: loan.url)
+            try? FileManager.default.removeItem(at: loan.url.deletingPathExtension().appendingPathExtension("json"))
+        }
+        XCTAssertEqual(try Data(contentsOf: loan.url),bytes)
+        XCTAssertFalse(loan.available(at: loan.expiry))
+        XCTAssertTrue(loan.available(at: loan.expiry.addingTimeInterval(-1)))
+    }
+}

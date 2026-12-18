@@ -987,7 +987,13 @@ void Engine::render(float* output, int frames, int channels) noexcept {
         int n = std::min(kBlockFrames, frames - done);
         while (scheduleCount_.load(kRelaxed) > 0) {
             const Command& next = schedule_[scheduleHead_];
-            if (next.at > now) { n = std::min<uint64_t>(n, next.at - now); break; }
+            if (next.at > now) {
+                const uint64_t untilNext = next.at - now;
+                if (untilNext < static_cast<uint64_t>(n)) {
+                    n = static_cast<int>(untilNext);
+                }
+                break;
+            }
             renderFrame_ = static_cast<int64_t>(now);
             apply(next);
             scheduleHead_ = (scheduleHead_ + 1) % kScheduleSize;

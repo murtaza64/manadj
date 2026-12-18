@@ -82,7 +82,7 @@ function CaptureHint({ snapshot }: { snapshot: Snapshot }) {
   </div>;
 }
 
-function ScreenshotCanvas({ image, strokes, pointer, viewport, annotating, penColor, onStroke }: {
+export function ScreenshotCanvas({ image, strokes, pointer, viewport, annotating, penColor, onStroke }: {
   image: string; strokes: Stroke[]; pointer: PointerInfo | null;
   viewport: Json | undefined;
   annotating: boolean; penColor: string; onStroke: (stroke: Stroke) => void;
