@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_release_generates_and_packages_offline_help(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     site = repo / "site"
-    for name in ("content", "templates", "assets", "shots", "media", "workshop-audio"):
+    for name in ("content", "templates", "assets", "shots", "media", "workshop-audio", "ios"):
         shutil.copytree(ROOT / "site" / name, site / name)
     for name in ("build.py", "CNAME"):
         shutil.copyfile(ROOT / "site" / name, site / name)

@@ -1467,7 +1467,7 @@
       "properties": [
         {
           "name": "manadj:environment-marker",
-          "value": "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or (platform_machine == 'x86_64' and sys_platform != 'darwin')"
+          "value": "platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'arm64' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform != 'darwin'"
         },
         {
           "name": "manadj:evidence-level",

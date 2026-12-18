@@ -506,7 +506,7 @@
       "version": "1.6.0",
       "ecosystem": "pypi",
       "source_url": "https://pypi.org/pypi/hf-xet/1.6.0/json",
-      "marker": "platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or (platform_machine == 'x86_64' and sys_platform != 'darwin')",
+      "marker": "platform_machine == 'AMD64' or platform_machine == 'amd64' or platform_machine == 'arm64' or (platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform != 'darwin'",
       "license_evidence": "pinned package metadata",
       "license": "Apache-2.0",
       "license_files": [
@@ -1942,5 +1942,5 @@
       }
     }
   ],
-  "export_lines_sha256": "38f821b019cc14edff1ee1763942e4070e469460389b48647e10a817657bfede"
+  "export_lines_sha256": "014447439abec88b83fcefab4b8ff5631a362d56d0b5c5906d5d1d898386f27c"
 }
