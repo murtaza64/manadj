@@ -1,3 +1,7 @@
+import { DraftWriter } from './DraftWriter'
+import { useMeters } from './useMeters'
+import { clipGrid, setLadder } from './meter'
+import { BeatRuler } from './BeatRuler'
 import { PracticeFlag } from '../sets/PracticeFlag'
 import { TakeActions } from './TakeActions'
 import { trimEdge } from './clipEdge'
@@ -99,11 +103,15 @@ export function Editor({
   name,
   nav,
   revision,
+  draft,
+  draftToken,
 }: {
   initial: Project
   name: string
   nav: Navigation
   revision: number
+  draft?: Project | null
+  draftToken?: string
 }) {
   const mixer = useMixer()
   const [bus] = useState(() => new Audition(mixer.arrangementPort()))
@@ -112,17 +120,12 @@ export function Editor({
   const source = 'setId' in target ? 'set:' + target.setId : 'session:' + target.sessionUuid
   const [base, mark] = useState({ project: initial, revision })
   const [pending, saveStatus] = useState(false)
-  const key = 'manaDJ:arrangement:2:' + source + ':' + base.revision
-  const [p, set] = useState<Project>(() => {
-    try {
-      return JSON.parse(localStorage.getItem(key) ?? 'null') ?? initial
-    } catch {
-      return initial
-    }
-  })
+  const [stamp, saved] = useState('')
+  const [writer] = useState(() => new DraftWriter(source, revision, initial, draft, draftToken, saved))
+  const [p, set] = useState<Project>(() => writer.project)
   const [newName, rename] = useState(name)
   const [failure, report] = useState('')
-  const [stamp, saved] = useState('')
+
   const [undo, setUndo] = useState<Project[]>([]),
     [redo, setRedo] = useState<Project[]>([])
   const [ids, select] = useState([p.clips[0].id])
@@ -200,15 +203,16 @@ export function Editor({
   }, [p.tempo, start, visible])
   const px = width / visible,
     left = (b: number) => (b - start) * px
+  const meters = useMeters(p.clips)
+  const globalMeter = useMemo(() => setLadder(p.clips, meters, total), [p.clips, meters, total])
+  const grids = useMemo(
+    () => new Map(p.clips.map((c) => [c.id, clipGrid(c, meters.get(c.track), px)])),
+    [p.clips, meters, px],
+  )
   const danger = useMemo(() => conflicts(p), [p])
   const shown = layout(p.blocks.filter((b) => !b.parent || expanded.includes(b.parent)))
   const timeline = layout(shown.map(({ b }) => displayBlock(p, b)).filter((b) => b.end > b.start))
   const tier = Math.max(1, ...timeline.map((o) => o.row + 1))
-  const step = 2 ** Math.ceil(Math.log2(70 / px))
-  const ticks = Array.from(
-    { length: Math.ceil(visible / step) + 1 },
-    (_, i) => Math.ceil(start / step) * step + i * step,
-  )
   const inView = (a: number, z: number) => a < start + visible && z > start
   useLayoutEffect(() => {
     const el = main.current!
@@ -255,20 +259,16 @@ export function Editor({
     report('')
     saveStatus(true)
     try {
-      const result = await saveArrangement(target, base.revision, p, title.trim())
+      await writer.pause()
+      const result = await saveArrangement(target, base.revision, p, title.trim(), writer.token)
       mark({ project: p, revision: result.revision })
-      saved('')
-      draft.current = null
-      try {
-        localStorage.removeItem(key)
-      } catch {
-        /* Server copy is durable. */
-      }
+      writer.resume({ project: p, revision: result.revision })
       if (creating) {
         void client.invalidateQueries({ queryKey: ['sets'] })
         nav.onOpen({ setId: result.set_id })
       }
     } catch (err) {
+      writer.resume()
       report(err instanceof Error ? err.message : 'Save failed')
     } finally {
       saveStatus(false)
@@ -293,46 +293,17 @@ export function Editor({
       saveStatus(false)
     }
   }
-  const draft = useRef<{ key: string; project: Project } | null>(null)
-  useLayoutEffect(() => {
-    if (p === base.project) {
-      if (draft.current?.key === key) {
-        try {
-          localStorage.removeItem(key)
-        } catch {
-          report('Could not clear local draft')
-        }
-      }
-      draft.current = null
-      return
-    }
-    draft.current = { key, project: p }
-    const timer = setTimeout(() => {
-      try {
-        localStorage.setItem(key, JSON.stringify(p))
-        saved('Draft')
-      } catch {
-        saved('Storage full · unsaved')
-      }
-    }, 350)
-    return () => clearTimeout(timer)
-  }, [key, p, base])
+  useLayoutEffect(() => writer.edit(p), [writer, p])
   useEffect(() => {
-    const flush = () => {
-      const d = draft.current
-      if (d)
-        try {
-          localStorage.setItem(d.key, JSON.stringify(d.project))
-        } catch {
-          /* Best effort on close. */
-        }
-    }
+    const flush = () => writer.flush()
     window.addEventListener('pagehide', flush)
+    window.addEventListener('online', flush)
     return () => {
       window.removeEventListener('pagehide', flush)
+      window.removeEventListener('online', flush)
       flush()
     }
-  }, [])
+  }, [writer])
   const selectedId = ids[0]
   useEffect(() => {
     list.current?.querySelector('[aria-current]')?.scrollIntoView({ block: 'nearest' })
@@ -579,7 +550,7 @@ export function Editor({
           {p.clips.length} tracks · {clock(seconds(p.tempo, total))}
         </small>
         <div className="space" />
-        <small>{failure || (p !== base.project ? stamp || 'Draft' : '')}</small>
+        <small>{failure || stamp}</small>
         {'setId' in target && base.revision > 0 && p.clips.some((c) => !c.eqLow || !c.eqMid || !c.eqHigh) && (
           <RecoverEq id={target.setId} project={p} disabled={pending} apply={change} />
         )}
@@ -806,16 +777,7 @@ export function Editor({
           }}
         >
           <div className="rt-ruler">
-            <div className="lane ruler">
-              <b>BEAT</b>
-              <div onPointerDown={(e) => scrub(e)}>
-                {ticks.map((b) => (
-                  <span key={b} style={{ left: left(b) }}>
-                    {b}
-                  </span>
-                ))}
-              </div>
-            </div>
+            <BeatRuler globalMeter={globalMeter} start={start} visible={visible} px={px} scrub={scrub} />
             <div className="lane tempo">
               <b>TEMPO</b>
               <div
@@ -961,6 +923,7 @@ export function Editor({
                           }}
                         >
                           <Wave
+                            grid={grids.get(c.id)!}
                             cues={cues.get(c.track)}
                             c={c}
                             offset={l - c.start}
@@ -1117,6 +1080,7 @@ export function Editor({
                         <div className="mix-windows">
                           {clips.map((c) => {
                             const view = {
+                              grid: grids.get(c.id)!,
                               clip: c,
                               lane: k,
                               color: colors[k],

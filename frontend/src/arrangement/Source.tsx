@@ -43,7 +43,7 @@ function SetView({ id, nav }: { id: number; nav: Navigation }) {
     gcTime: 0,
     queryFn: async () => {
       const [set, current] = await Promise.all([api.sets.get(id), readArrangement(id)])
-      if (current.document) return { set, current }
+      if (current.document || (current.draft && !set.entries.length)) return { set, current }
       if (!set.entries.length) throw Error('Empty Set')
       const tracks = await metadata(set.entries.map((e) => e.track_id))
       const entries = planEntries(set)
@@ -59,11 +59,19 @@ function SetView({ id, nav }: { id: number; nav: Navigation }) {
   const initial = useMemo(
     () =>
       data?.current.document ??
+      (data?.set.entries.length === 0 ? data?.current.draft : null) ??
       (data?.tracks && plan ? fromSet(plan, data.set, data.tracks, data.names) : null),
     [data, plan],
   )
   return initial && data ? (
-    <Editor initial={initial} name={data.set.name} nav={nav} revision={data.current.revision} />
+    <Editor
+      initial={initial}
+      name={data.set.name}
+      nav={nav}
+      revision={data.current.revision}
+      draft={data.current.draft}
+      draftToken={data.current.draft_token}
+    />
   ) : (
     <Message nav={nav} text={error?.message || 'Preparing four decks…'} />
   )

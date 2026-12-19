@@ -91,8 +91,17 @@ class Arrangement(DocumentModel):
         return self
 
 
-class SaveArrangement(DocumentModel):
+class ArrangementBase(DocumentModel):
     base_revision: Identity
+    draft_token: str | None = Field(default=None, max_length=36)
+
+
+class SaveDraft(ArrangementBase):
+    token: str = Field(min_length=1, max_length=36)
+    document: Arrangement | None
+
+
+class SaveArrangement(ArrangementBase):
     document: Arrangement
 
 

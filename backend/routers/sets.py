@@ -13,7 +13,7 @@ payload index.
 
 import json
 from sqlalchemy.exc import IntegrityError
-from ..arrangement import SaveArrangement, SessionArrangement
+from ..arrangement import SaveArrangement, SaveDraft, SessionArrangement
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session, selectinload
 
@@ -325,21 +325,65 @@ def get_arrangement(set_id: int, revision: int | None = None, db: Session = Depe
     if revision is not None:
         query = query.filter_by(revision=revision)
     row = query.order_by(table.revision.desc()).first()
+    result = {}
+    if revision is None:
+        draft = db.get(models.SetArrangementDraft, set_id)
+        if draft:
+            result.update(draft_token=draft.token, draft=json.loads(draft.document) if draft.document else None)
     if not row:
         if revision is not None:
             raise HTTPException(404, "Unknown arrangement revision")
-        return {"revision": 0, "document": None}
-    return {"revision": row.revision, "document": json.loads(row.document)}
+        return {**result, "revision": 0, "document": None}
+    return {**result, "revision": row.revision, "document": json.loads(row.document)}
+
+
+def _lock_arrangement(db, set_id, payload):
+    # Start a SQLite write transaction before reading either generation.
+    # No rows are changed. This also serializes first draft vs first revision.
+    table = models.SetArrangementDraft
+    db.query(table).filter(False).update({table.token: table.token}, synchronize_session=False)
+    _get_set(db, set_id)
+    if payload.document:
+        _check_sources(db, payload.document)
+    revisions = models.SetArrangementRevision
+    current = db.query(revisions.revision).filter_by(set_id=set_id).order_by(revisions.revision.desc()).first()
+    draft = db.get(table, set_id)
+    if payload.base_revision != (current[0] if current else 0):
+        raise HTTPException(409, "Set changed in another editor. Reopen before saving.")
+    return draft
+
+
+def _check_draft_token(draft, payload):
+    if payload.draft_token != (draft.token if draft else None):
+        raise HTTPException(409, "Set changed in another editor. Reopen before saving.")
+
+
+@router.put("/{set_id}/arrangement/draft")
+def autosave_arrangement(set_id: int, payload: SaveDraft, db: Session = Depends(get_db)):
+    if payload.token == payload.draft_token:
+        raise HTTPException(422, "Draft token must change")
+    draft = _lock_arrangement(db, set_id, payload)
+    document = payload.document.model_dump_json(exclude_unset=True) if payload.document else None
+    # A reload can replay an already committed request before its response arrives.
+    # Acknowledge identical content without changing the generation.
+    if draft and draft.document == document:
+        return {"token": draft.token}
+    _check_draft_token(draft, payload)
+    row = draft or models.SetArrangementDraft(set_id=set_id)
+    row.token = payload.token
+    row.document = document
+    db.add(row)
+    db.commit()
+    return {"token": payload.token}
 
 
 @router.put("/{set_id}/arrangement")
 def save_arrangement(set_id: int, payload: SaveArrangement, db: Session = Depends(get_db)):
-    _get_set(db, set_id)
-    _check_sources(db, payload.document)
+    draft = _lock_arrangement(db, set_id, payload)
+    _check_draft_token(draft, payload)
+    if draft:
+        db.delete(draft)
     table = models.SetArrangementRevision
-    current = db.query(table.revision).filter_by(set_id=set_id).order_by(table.revision.desc()).first()
-    if payload.base_revision != (current[0] if current else 0):
-        raise HTTPException(409, "Set changed in another editor. Reopen before saving.")
     revision = payload.base_revision + 1
     db.add(table(set_id=set_id, revision=revision, document=payload.document.model_dump_json(exclude_unset=True)))
     try:

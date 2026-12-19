@@ -151,3 +151,9 @@ A **Mix editor** mode: arrange Tracks on a horizontal timeline, where each adjac
 - ADR 0010 records the seconds-based drawn-automation decision and its rejected alternatives; ADR 0009 defines the graph the graduated feature lands on.
 - The prototype is genuinely unblocked today: DeckEngine, DeckGraph (EQ/filter/volume), the clock-driven renderer, and beatgrid/waveform APIs are all in place from the practice-view and deck-consolidation work.
 - The deeper goal named during design: Mixes accumulate into a library of transitions and double-drop pairings. Every design choice here keeps that door open without building it.
+
+## Continuous Set recovery
+
+Port: never (the continuous four-deck Set editor is desktop-only).
+
+After 350 ms without another edit, the editor replaces one database draft per Set. Save version creates an immutable revision and retires its draft in the same transaction. Reset returns to that revision or the initial plan. Reopening resumes the draft. Concurrent changes require review. Local storage covers interrupted saves and Session imports before a Set exists. The Library player continues to use the Set's pins.

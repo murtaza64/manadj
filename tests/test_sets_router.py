@@ -710,3 +710,30 @@ def test_session_creates_independent_set_with_repeats(client, make_track, db_ses
     assert db_session.query(models.Session).count() == 1
     assert len(client.get(f"/api/sets/{sid}").json()["entries"]) == 1
     assert len(client.get(f"/api/sets/{sid}/arrangement").json()["document"]["clips"]) == 3
+
+
+def test_set_autosave_and_checkpoint_share_one_writer_guard(client, make_track, db_session):
+    sid = make_set(client)["id"]
+    path = f"/api/sets/{sid}/arrangement"
+    doc = performance(make_track().id)
+    save = {"base_revision": 0, "document": doc}
+    draft = {**save, "token": "a"}
+    assert client.put(path + "/draft", json=draft).status_code == 200
+    assert client.get(path).json()["draft"] == doc
+    assert client.put(path, json=save).status_code == 409
+    assert client.put(path + "/draft", json={**draft, "token": "retry"}).json() == {"token": "a"}
+    assert client.put(path + "/draft", json={**draft, "document": None}).status_code == 409
+    reset = {**draft, "draft_token": "a", "token": "b", "document": None}
+    assert client.put(path + "/draft", json=reset).status_code == 200
+    assert client.get(path).json()["draft"] is None
+    assert client.put(path + "/draft", json=draft).status_code == 409
+    assert db_session.query(models.SetArrangementDraft).count() == 1
+    assert client.put(path, json={**save, "draft_token": "b"}).json()["revision"] == 1
+    assert client.put(path + "/draft", json=draft).status_code == 409
+    assert not db_session.query(models.SetArrangementDraft).count()
+    doc["clips"][0]["deck"] = "D"
+    assert client.put(path + "/draft", json={**draft, "base_revision": 1}).status_code == 200
+    assert client.get(path + "?revision=1").json()["document"]["clips"][0]["deck"] == "A"
+    assert client.get(path).json()["draft"]["clips"][0]["deck"] == "D"
+    assert client.delete(f"/api/sets/{sid}").status_code == 204
+    assert not db_session.query(models.SetArrangementDraft).count()

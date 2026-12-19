@@ -911,6 +911,19 @@ class Set(Base):
     arrangements = relationship("SetArrangementRevision", cascade="all, delete-orphan")
 
 
+    arrangement_draft = relationship("SetArrangementDraft", cascade="all, delete-orphan", uselist=False)
+
+
+class SetArrangementDraft(Base):
+    """One mutable draft per Set. A reset keeps the token to reject stale writes."""
+
+    __tablename__ = "set_arrangement_drafts"
+
+    set_id = Column(Integer, ForeignKey("sets.id", ondelete="CASCADE"), primary_key=True)
+    token = Column(String(36), nullable=False)
+    document = Column(Text, nullable=True)
+
+
 class SetArrangementRevision(Base):
     """An immutable performance snapshot independent of the Set's original pins."""
 
