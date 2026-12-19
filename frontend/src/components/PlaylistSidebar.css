@@ -95,3 +95,59 @@
   display: inline-block;
   width: 12px;
 }
+
+/* Full Library. The small panel under the decks retains the compact tree. */
+.library-sources {
+  flex: 0 0 clamp(94px, 7vw, 116px);
+  overflow-y: auto;
+  border-right: 1px solid var(--surface0);
+  background: var(--void);
+}
+.library-items {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.library-sources button, .library-item, .library-items summary {
+  width: 100%;
+  text-align: left;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  background: transparent;
+  padding: var(--space-8) var(--space-12);
+  border: 0;
+  border-bottom: 1px solid var(--surface0);
+}
+.library-item, .library-search {
+  display: flex;
+  gap: var(--space-6);
+  align-items: center;
+  justify-content: space-between;
+}
+.library-sources button:hover, .library-item:hover, .library-items summary:hover {
+  background: var(--surface0);
+}
+.library-sources button[aria-pressed=true], .library-item[aria-pressed=true] {
+  color: var(--accent);
+  background: var(--surface0);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.library-items h4, .library-items p, .library-search {
+  margin: 0;
+  padding: var(--space-8) var(--space-12);
+  font-size: var(--font-small);
+  color: var(--subtext0);
+  overflow-wrap: anywhere;
+}
+.library-items h4 {
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  background: var(--mantle);
+}
+.library-search { position: sticky; top: 0; background: var(--crust); }
+.library-search input { min-width: 0; flex: 1; }
+.library-item span { min-width: 0; overflow-wrap: anywhere; }
+.library-item small { display: block; color: var(--subtext0); }

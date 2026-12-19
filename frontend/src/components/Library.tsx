@@ -155,6 +155,16 @@ export default function Library({
   const parentBrowseActive = useBrowseActive();
   const hasReplacement = replacement != null;
   const browseActive = parentBrowseActive && !hasReplacement;
+  const [expandedBrowser, expandBrowser] = useState(() => {
+    try { return localStorage.getItem('manaDJ:library:sidebar') !== 'compact'; }
+    catch { return true; }
+  });
+  const toggleBrowser = () => {
+    expandBrowser(!expandedBrowser);
+    try { localStorage.setItem('manaDJ:library:sidebar', expandedBrowser ? 'compact' : 'expanded'); }
+    catch { /* Keep the in-memory choice when storage is unavailable. */ }
+  };
+  const twoPane = !browseOnly || expandedBrowser;
   // Set-view state lives in the set store (sets 01) and view/playlist
   // selection seeds from the browse-session store (issue 27). Since gh#165
   // there is ONE Library instance (BrowsePanel) that never remounts on
@@ -321,9 +331,9 @@ export default function Library({
       sidebarEntries(
         sidebarPlaylists.map((p: { id: number }) => p.id),
         sidebarSets.map((s: { id: number }) => s.id),
-        { tracks: tracksCollapsed, playlists: playlistsCollapsed, sets: setsCollapsed }
+        !twoPane ? { tracks: tracksCollapsed, playlists: playlistsCollapsed, sets: setsCollapsed } : {}
       ),
-    [sidebarPlaylists, sidebarSets, tracksCollapsed, playlistsCollapsed, setsCollapsed]
+    [twoPane, sidebarPlaylists, sidebarSets, tracksCollapsed, playlistsCollapsed, setsCollapsed]
   );
 
   // Fetch all tracks ('all'/'unprocessed' views, and the edit-mode library pane)
@@ -1200,6 +1210,20 @@ export default function Library({
       }}>
         {/* Sidebar */}
         <PlaylistSidebar
+          toggleBrowser={browseOnly ? toggleBrowser : undefined}
+          browser={!twoPane ? undefined : {
+            session: selectedView === 'session' ? selectedSessionUuid : null,
+            openSession: (uuid) => {
+              openSidebarEntry({ kind: 'view', view: 'session' });
+              setSelectedSessionUuid(uuid);
+              selectSession(uuid);
+            },
+            tags: filters.selectedTagIds,
+            filterTags: (ids) => {
+              setFilters({ ...filters, selectedTagIds: ids });
+              openSidebarEntry({ kind: 'view', view: 'all' });
+            },
+          }}
           selectedView={selectedView}
           selectedPlaylistId={selectedPlaylistId}
           onSelectView={(view) => {

@@ -266,6 +266,41 @@ export function rampGain(ctx: BaseAudioContext, param: AudioParam, target: numbe
   param.linearRampToValueAtTime(target, now + GAIN_RAMP_S);
 }
 
+export function createIsolator(ctx: BaseAudioContext, input: AudioNode) {
+  const sum = ctx.createGain();
+
+  const low = [
+    makeFilter(ctx, 'lowpass', CROSSOVER_LOW_MID_HZ),
+    makeFilter(ctx, 'lowpass', CROSSOVER_LOW_MID_HZ),
+    ctx.createGain(),
+  ];
+  const mid = [
+    makeFilter(ctx, 'highpass', CROSSOVER_LOW_MID_HZ),
+    makeFilter(ctx, 'highpass', CROSSOVER_LOW_MID_HZ),
+    makeFilter(ctx, 'lowpass', CROSSOVER_MID_HIGH_HZ),
+    makeFilter(ctx, 'lowpass', CROSSOVER_MID_HIGH_HZ),
+    ctx.createGain(),
+  ];
+  const high = [
+    makeFilter(ctx, 'highpass', CROSSOVER_MID_HIGH_HZ),
+    makeFilter(ctx, 'highpass', CROSSOVER_MID_HIGH_HZ),
+    ctx.createGain(),
+  ];
+
+  for (const band of [low, mid, high]) {
+    input.connect(band[0]);
+    chain(band);
+    band[band.length - 1].connect(sum);
+  }
+
+  const bandGains = {
+    low: low[low.length - 1] as GainNode,
+    mid: mid[mid.length - 1] as GainNode,
+    high: high[high.length - 1] as GainNode,
+  };
+  return { sum, bandGains };
+}
+
 /** One channel strip: input -> trim -> isolator EQ -> sweep -> fader -> Beat FX -> crossfader.
  * The PFL tap (headphone-cue 02) hangs off the sweep output — post-EQ/filter,
  * pre-fader/Beat-FX/crossfader. Beat FX is POST-FADER so closing the fader
@@ -292,38 +327,9 @@ export class ChannelStrip {
     this.input = ctx.createGain();
     this.trimGain = ctx.createGain();
     this.trimGain.gain.value = trimToGain(state.trim);
-    const sum = ctx.createGain();
-
-    const low = [
-      makeFilter(ctx, 'lowpass', CROSSOVER_LOW_MID_HZ),
-      makeFilter(ctx, 'lowpass', CROSSOVER_LOW_MID_HZ),
-      ctx.createGain(),
-    ];
-    const mid = [
-      makeFilter(ctx, 'highpass', CROSSOVER_LOW_MID_HZ),
-      makeFilter(ctx, 'highpass', CROSSOVER_LOW_MID_HZ),
-      makeFilter(ctx, 'lowpass', CROSSOVER_MID_HIGH_HZ),
-      makeFilter(ctx, 'lowpass', CROSSOVER_MID_HIGH_HZ),
-      ctx.createGain(),
-    ];
-    const high = [
-      makeFilter(ctx, 'highpass', CROSSOVER_MID_HIGH_HZ),
-      makeFilter(ctx, 'highpass', CROSSOVER_MID_HIGH_HZ),
-      ctx.createGain(),
-    ];
-
     this.input.connect(this.trimGain);
-    for (const band of [low, mid, high]) {
-      this.trimGain.connect(band[0]);
-      chain(band);
-      band[band.length - 1].connect(sum);
-    }
-
-    this.bandGains = {
-      low: low[low.length - 1] as GainNode,
-      mid: mid[mid.length - 1] as GainNode,
-      high: high[high.length - 1] as GainNode,
-    };
+    const { sum, bandGains } = createIsolator(ctx, this.trimGain);
+    this.bandGains = bandGains;
     for (const band of ['low', 'mid', 'high'] as const) {
       this.bandGains[band].gain.value = eqValueToGain(state.eq[band]);
     }
@@ -824,6 +830,15 @@ export class Mixer {
       right: this.visualizerWaveBuffers.right,
       sampleRate: live.ctx.sampleRate,
     };
+  }
+
+  /** A premixed arrangement already carries its channel envelopes.
+   * Feed the shared master chain, including its routing and ceiling. */
+  arrangementPort(): DeckAudioPort {
+    return { ensureAudio: () => {
+      const { ctx } = this.ensure();
+      return { ctx, input: this.masterBeatFx!.input };
+    } };
   }
 
   /** The audio access a deck is constructed against. */

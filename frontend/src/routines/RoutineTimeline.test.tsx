@@ -701,3 +701,27 @@ it.each(['jump', 'pause'] as const)('converting, moving, changing type and delet
   act(() => store.redo());
   expectNoEvents();
 });
+
+it('drags pair ENTER and EXIT via opposite faders, with one undo per gesture', () => {
+  const lanes = {
+    '1:fader': [{ beat: 8, value: 0 }, { beat: 16, value: 1 }],
+    '0:fader': [{ beat: 16, value: 1 }, { beat: 24, value: 0 }],
+  };
+  act(() => store.load(detail.uuid, { ...emptyEdits(), lanes }));
+  act(() => root.render(<Timeline pairMode pairBounds={{ handover: { enter: 8, exit: 24 } }} />));
+  const px = 816 / 72;
+  for (const [edge, delta] of [['enter', 2], ['exit', -4]] as const) {
+    pointer(host.querySelector('.rt-pair-edge.' + edge)!, 'pointerdown', 400);
+    pointer(window, 'pointermove', 400 + px);
+    pointer(window, 'pointermove', 400 + delta * px);
+    pointer(window, 'pointerup');
+  }
+  const edits = store.getSnapshot().edits;
+  expect(edits.lanes['1:fader'][0].beat).toBe(10);
+  expect(edits.lanes['0:fader'][1].beat).toBe(20);
+  expect(edits.playbackBounds).toBeUndefined();
+  act(() => store.undo());
+  expect(store.getSnapshot().edits.lanes['0:fader']).toEqual(lanes['0:fader']);
+  act(() => store.undo());
+  expect(store.getSnapshot().edits.lanes).toEqual(lanes);
+});

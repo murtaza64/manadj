@@ -13,6 +13,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { act } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BrowserSelection } from './LibraryBrowser';
 import PlaylistSidebar from './PlaylistSidebar';
 import { ToastProvider } from './Toast';
 import { setSidebarSectionCollapsed } from './sidebarSectionsStore';
@@ -41,6 +42,13 @@ vi.hoisted(() => {
 
 vi.mock('../api/client', () => ({
   api: {
+    tags: {listAll: vi.fn(async () => [
+      {id: 2, name: 'Jungle', category: { name: 'Genre' }},
+      {id: 3, name: 'Liquid', category: { name: 'Genre' }},
+    ])},
+    sessions: {list: vi.fn(async () => [
+      {uuid: 'practice', started_at: '2026-11-07T10:00:00Z', take_count: 6},
+    ])},
     playlists: {
       list: vi.fn(async () => [
         { id: 10, name: 'Warmup', color: '#ff0000', display_order: 0 },
@@ -59,7 +67,7 @@ vi.mock('../api/client', () => ({
 
 let root: Root | null = null;
 
-async function mount() {
+async function mount(browser?: BrowserSelection) {
   const host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -69,6 +77,7 @@ async function mount() {
       <QueryClientProvider client={client}>
         <ToastProvider>
           <PlaylistSidebar
+            browser={browser}
             selectedView="all"
             selectedPlaylistId={null}
             onSelectView={() => {}}
@@ -238,5 +247,42 @@ describe('unified create popup (gh#174)', () => {
     expect(header(host, 'sets')!.getAttribute('aria-expanded')).toBe('true');
     expect(host.querySelector('input[placeholder="Set name"]')).not.toBeNull();
     expect(row(host, 'set:7')).not.toBeNull();
+  });
+});
+
+describe('Library categories', () => {
+  it('opens the item pane independently of compact section visibility', async () => {
+    setSidebarSectionCollapsed('sets', true);
+    const host = await mount({ session: null, tags: [], filterTags: vi.fn(), openSession: vi.fn() });
+    const categories = Array.from(host.querySelectorAll<HTMLButtonElement>('.library-sources button'));
+    expect(categories.map(b => b.innerText ?? b.textContent)).toEqual([
+      'Tracks', 'Sets', 'Playlists', 'Sessions', 'Devices', 'Tags',
+    ]);
+    await act(async () => { categories[1].click(); await new Promise(r => setTimeout(r, 5)); });
+    expect(row(host, 'set:7')).not.toBeNull();
+    expect(row(host, 'playlist:10')).toBeNull();
+    act(() => categories[2].click());
+    expect(row(host, 'set:7')).toBeNull();
+    expect(row(host, 'playlist:10')).not.toBeNull();
+  });
+
+  it('selects tags, extends the filter and opens individual Sessions', async () => {
+    const filterTags = vi.fn(), openSession = vi.fn();
+    const host = await mount({ session: null, tags: [2], filterTags, openSession });
+    const pick = async (label: string) => {
+      const btn = Array.from(host.querySelectorAll<HTMLButtonElement>('.library-sources button'))
+        .find(b => b.textContent === label)!;
+      act(() => btn.click());
+      await act(async () => { await new Promise(r => setTimeout(r, 10)); });
+    };
+    await pick('Tags');
+    const liquid = host.querySelectorAll<HTMLButtonElement>('.library-item')[1];
+    act(() => liquid.click());
+    expect(filterTags).toHaveBeenCalledWith([3]);
+    act(() => { liquid.dispatchEvent(new MouseEvent('click', {shiftKey: true, bubbles: true})); });
+    expect(filterTags).toHaveBeenCalledWith([2, 3]);
+    await pick('Sessions');
+    act(() => host.querySelector<HTMLButtonElement>('.library-item')!.click());
+    expect(openSession).toHaveBeenCalledWith('practice');
   });
 });

@@ -96,3 +96,12 @@ describe('paused waveform fader underlay transport wake', () => {
     expect(clear).not.toHaveBeenCalled();
   });
 });
+
+it('adds a read-only mini mixer above the waveform timing only on request', () => {
+  expect(container.querySelector('.wave-mixer')).toBeNull();
+  act(() => root.render(<DeckWaveform showMixer visibleSeconds={8} onVisibleSecondsChange={() => {}} />));
+  expect(container.querySelector('.wave-mixer')?.textContent).toBe('TRMHIMIDLOWFLT');
+  expect(container.querySelector<HTMLElement>('.wave-mixer-fader b')?.style.bottom).toBe('100%');
+  render();
+  expect(container.querySelector('.wave-mixer')).toBeNull();
+});

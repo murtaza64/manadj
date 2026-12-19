@@ -7,6 +7,7 @@
  * tempo). Fed through the RoutinePlanInput seam directly — #160's pin
  * plumbing arrives at the e2e merge.
  */
+import { clipContentSegments } from './clipContentSegments';
 import { describe, expect, it } from 'vitest';
 import type { Transition } from '../editor/mixModel';
 import { planSet, planStateAt, jumpCrossed, type PlanInput } from './planner';
@@ -237,6 +238,26 @@ describe('planSet with a pinned Routine', () => {
     // on the solo anchor).
     const justBefore = planStateAt(plan, last.tempoReturnEndSec - 0.01);
     expect(after.decks.C.trackTime - justBefore.decks.C.trackTime).toBeCloseTo(1.01, 1);
+  });
+
+  it('draws the shared track through the solo and the second recording', () => {
+    const second = recording([3, 4, 5]);
+    // The recorded head starts at 60, after a 34s solo from position 26.
+    const plan = planSet({
+      entries: [1, 2, 3, 4, 5].map(trackId => ({ trackId, pin: null })),
+      tracks: { 1: facts(240), 2: facts(240), 3: facts(240), 4: facts(240), 5: facts(240) },
+      transitionsByUuid: {},
+      takesByUuid: {},
+      routines: [
+        { startEntryIndex: 0, routine: recording([1, 2, 3]) },
+        { startEntryIndex: 2, routine: second },
+      ],
+    });
+    const runs = clipContentSegments(plan, () => 240)[2];
+    const t = plan.routines[1].mixStartSec + 4;
+    const r = runs.find(s => s.mixStart <= t && t < s.mixEnd)!;
+    expect(r.trackStart + (t - r.mixStart) * (r.trackEnd - r.trackStart) /
+      (r.mixEnd - r.mixStart)).toBeCloseTo(64, 5);
   });
 
   it('two Routines chain through a shared boundary track', () => {
@@ -507,4 +528,98 @@ describe('planSet with a pinned Routine', () => {
     // No grace fades were synthesized against routine spans.
     expect(plan.entries.every((e) => e.graceFade === undefined)).toBe(true);
   });
+});
+
+describe('handover inside a routine tail', () => {
+  it('lets the next window fade, stop and release the exit deck before the recording ends', () => {
+    const input = routineInput();
+    input.entries[2].pin = { kind: 'transition', uuid: 'early' };
+    input.transitionsByUuid.early = {
+      startSec: 14, durationSec: 4, bInSec: 0, tempoMatch: true,
+      lanes: { faderA: [{ x: 0, y: 1 }, { x: 1, y: 0 }] },
+    };
+    const plan = planSet(input);
+    const deck = plan.entries[2].deck;
+    const window = plan.adjacencies[2];
+    expect(window.mixEndSec).toBeLessThan(plan.routines[0].mixEndSec);
+    expect(planStateAt(plan, window.mixStartSec - 1).lanes[deck].fader).toBe(1);
+    expect(planStateAt(plan, window.mixStartSec + 2).lanes[deck].fader).toBeCloseTo(0.5);
+    const after = planStateAt(plan, window.mixEndSec + 1);
+    expect(after.decks[deck].playing).toBe(false);
+    expect(after.lanes[deck].fader).toBe(0);
+    expect(after.decks[plan.entries[3].deck].playing).toBe(true);
+  });
+});
+
+it('does not flag a routine slot that played before seeking back to its cue', () => {
+  const routine = recording([1, 2, 3]);
+  routine.entryPositions[1] = 50;
+  for (const event of routine.events) {
+    if (event.kind !== 'tick') continue;
+    const heads = event.playheads as Record<string, number>;
+    if (heads[1] !== undefined && Number(event.beat) < 48) heads[1] += 50;
+  }
+  routine.events.push({ kind: 'transport', beat: 48, slot: 1, action: 'seek', playhead: 16 });
+  const plan = planSet(routineInput({ routines: [{ startEntryIndex: 0, routine }] }));
+  expect(planStateAt(plan, 75).decks.B.playing).toBe(true);
+  expect(plan.entries[1].exitSec).toBeLessThan(plan.entries[1].entrySec);
+  expect(plan.warnings.some(w => w.kind === 'entry-after-exit')).toBe(false);
+});
+
+it('stops projecting the previous handover to EOF once a routine adopts the deck', () => {
+  const routine = recording([1, 2, 3]);
+  for (const event of routine.events) {
+    if (event.kind !== 'tick' || Number(event.beat) < 8) continue;
+    (event.playheads as Record<string, number>)[0] -= 20;
+  }
+  routine.events.push({ kind: 'transport', beat: 8, slot: 0, action: 'seek', playhead: 44 });
+  const input = routineInput();
+  input.entries.unshift({ trackId: 8, pin: { kind: 'transition', uuid: 'intro' } });
+  input.tracks[8] = facts(240);
+  input.tracks[1] = facts(75);
+  input.transitionsByUuid.intro = { startSec: 10, durationSec: 8, bInSec: 0, tempoMatch: true, lanes: {} };
+  input.routines = [{ startEntryIndex: 1, routine }];
+  const plan = planSet(input);
+  const time = plan.routines[0].mixStartSec + 20;
+  const head = plan.entries[1];
+  expect(planStateAt(plan, time).decks[head.deck].trackTime).toBeCloseTo(60);
+  expect(head.exitMixSec).toBeGreaterThan(time);
+});
+
+it('adopts the actual pitched exit trace when a pair starts inside a routine', () => {
+  const routine = recording([1, 2, 3]);
+  for (const e of routine.events) {
+    if (e.kind !== 'tick' || Number(e.beat) < 32) continue;
+    (e.playheads as Record<string, number>)[2] = 10 + (Number(e.beat) - 32) * 60 / 125;
+  }
+  const input = routineInput({ routines: [{ startEntryIndex: 0, routine }] });
+  input.tracks[3] = facts(240, 125);
+  input.entries[2].pin = { kind: 'transition', uuid: 'early' };
+  input.transitionsByUuid.early = { startSec: 15, durationSec: 4, bInSec: 0, tempoMatch: true, lanes: {} };
+  const plan = planSet(input);
+  const t = plan.adjacencies[2].mixStartSec;
+  expect(planStateAt(plan, t - 0.001).decks.C.trackTime).toBeCloseTo(15 - 0.00096, 4);
+  expect(plan.adjacencies[2].rateOutgoing).toBeCloseTo(120 / 125);
+});
+
+it('replays a second routine during the first recording’s unused tail', () => {
+  const input = routineInput();
+  const first = input.routines![0].routine;
+  first.durationBeats = 200;
+  const second = recording([9, 10, 11]);
+  second.entryPositions[0] = 10;
+  for (const e of second.events) {
+    if (e.kind === 'tick') (e.playheads as Record<string, number>)[0] -= 50;
+  }
+  second.events.push(control(18, 1, 'fader', 0.35));
+  input.entries[2].pin = { kind: 'transition', uuid: 'early' };
+  input.transitionsByUuid.early = { startSec: 15, durationSec: 4, bInSec: 0, tempoMatch: true, lanes: { faderA: [{ x: 0, y: 1 }, { x: 1, y: 0 }] } };
+  input.entries.push({ trackId: 10, pin: null }, { trackId: 11, pin: null });
+  input.tracks[10] = facts(240);
+  input.tracks[11] = facts(240);
+  input.routines!.push({ startEntryIndex: 3, routine: second });
+  const plan = planSet(input);
+  const t = plan.routines[1].mixStartSec + 11;
+  expect(t).toBeLessThan(plan.routines[0].mixEndSec);
+  expect(planStateAt(plan, t).lanes[plan.entries[4].deck].fader).toBeCloseTo(0.35);
 });

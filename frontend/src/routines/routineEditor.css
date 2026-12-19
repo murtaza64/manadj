@@ -1280,3 +1280,45 @@
   display: block;
   pointer-events: none;
 }
+
+.re-set-list .mp-chips { justify-content: space-between; }
+.re-set-scroll { overflow-y: auto; }
+.re-set-move {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  padding: var(--space-8);
+  text-align: left;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-bottom: 1px solid var(--surface0);
+  cursor: pointer;
+}
+.re-set-move span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.re-set-move small { color: var(--subtext0); }
+.re-set-move:hover { background: var(--surface0); }
+.re-set-move[aria-current] {
+  color: var(--routine-accent);
+  background: rgba(var(--routine-accent-rgb), 0.12);
+  box-shadow: inset 3px 0 var(--routine-accent);
+}
+
+/* Opposing tabs stay independently grabbable even at a hard cut.
+   Leave the automation points directly under each line accessible. */
+.rt-pair-edge {
+  position: absolute;
+  top: 0;
+  padding: var(--space-4);
+  background: var(--routine-accent);
+  color: var(--crust);
+  font-size: var(--font-micro);
+  font-weight: 700;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ew-resize;
+  user-select: none;
+}
+.rt-pair-edge.enter { right: 0; }
+.rt-pair-edge.exit { left: 0; }

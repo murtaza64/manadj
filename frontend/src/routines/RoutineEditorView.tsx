@@ -26,7 +26,7 @@ import {
   type TakeRowWire,
 } from '../api/client';
 import type { HotCue, Track } from '../types';
-import { bEndMixTime, type Transition } from '../editor/mixModel';
+import { aEndMixTime, bEndMixTime, type Transition } from '../editor/mixModel';
 import { normalizePairWindow, pairAuthoringTransition, pairBounds } from '../editor/pairBounds';
 import {
   editedPairTransition,
@@ -122,6 +122,8 @@ import {
 } from './editorMode';
 import { primaryChordLabel } from '../utils/platform';
 import { openClipEditor } from '../export/clipEvents';
+import { SetMixList } from './SetMixList';
+import { setMixKey } from '../sets/setMixPreview';
 import './routineEditor.css';
 
 const LAST_ROUTINE_KEY = 'manadj-last-routine';
@@ -259,6 +261,8 @@ export default function RoutineEditorView() {
     headTrackId: number;
     moveKey: string;
   } | null>(null);
+  const [browseMixes, setBrowseMixes] = useState(false);
+  const flushSave = useRef<(() => void) | null>(null);
   const setCtxRef = useRef(setCtx);
   setCtxRef.current = setCtx;
   const routineRowsRef = useRef<{ uuid: string; cast: number[] }[]>([]);
@@ -303,6 +307,7 @@ export default function RoutineEditorView() {
   // deliberate human act the suggestion-first doctrine requires).
   const openMixRef = useCallback(
     async (ref: MixArtifactRef) => {
+      flushSave.current?.();
       const request = ++openRequestRef.current;
       setOpenFlowBusy(false);
       switch (ref.kind) {
@@ -510,6 +515,7 @@ export default function RoutineEditorView() {
       }
       if (request !== openRequestRef.current || result === false) return;
       if (req.setContext && moveKey !== null) {
+        setBrowseMixes(false);
         setSetCtx({
           setId: req.setContext.setId,
           headTrackId: req.setContext.headTrackId,
@@ -957,11 +963,54 @@ export default function RoutineEditorView() {
     },
     [queryClient, toast]
   );
+  const projectPair = useCallback((o: Extract<OpenedMix, { kind: 'transition' }>, edits: RoutineEdits) => {
+    const p = projRef.current;
+    if (!p) return;
+    const uuid = o.uuid;
+    const dirty = JSON.stringify(edits) !== JSON.stringify(p.edits);
+    const original = pairSourceRef.current?.uuid === uuid ? pairSourceRef.current.data : null;
+    if (!original) return;
+    const edited = editedPairTransition(edits, p.edits, {
+      original,
+      durationBeats: p.sourceDurationBeats,
+      secPerBeat: p.secPerBeat,
+    });
+    const a = trackLookupRef.current.get(o.aTrackId);
+    const b = trackLookupRef.current.get(o.bTrackId);
+    if (!a || !b) return;
+    const rateB = incomingRate(edited, a.bpm ?? null, b.bpm ?? null);
+    const authored = pairAuthoringTransition(edited, rateB);
+    const data = dirty ? normalizePairWindow(authored, pairBounds(authored,
+      { a: a.duration_secs ?? 0, b: b.duration_secs ?? 0 }, rateB), rateB) : original;
+    return data;
+  }, []);
+
+  useEffect(() => {
+    if (!viewActive || !setCtx || browseMixes) return;
+    const key = setMixKey(setCtx.setId);
+    queryClient.setQueryData(key, { headTrackId: setCtx.headTrackId });
+    return () => { queryClient.setQueryData(key, null); };
+  }, [viewActive, setCtx, browseMixes, queryClient]);
+
+  useEffect(() => {
+    if (!viewActive || !setCtx || browseMixes || opened?.kind !== 'transition' ||
+        opened.reviewTakeUuid || opened.uuid !== draft.routineUuid ||
+        draft.version === versionAtLoadRef.current) return;
+    const frame = requestAnimationFrame(() => {
+      const data = projectPair(opened, draft.edits);
+      if (data) queryClient.setQueryData(setMixKey(setCtx.setId), {
+        headTrackId: setCtx.headTrackId, uuid: opened.uuid, data,
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [viewActive, setCtx, browseMixes, opened, draft, projectPair, queryClient]);
+
   useEffect(() => {
     return draftStore.subscribe(() => {
       const snap = draftStore.getSnapshot();
       if (!snap.routineUuid) return;
       if (saveTimer.current) clearTimeout(saveTimer.current);
+      flushSave.current = null;
       const uuid = snap.routineUuid;
       // Review drafts persist nothing until Promote (#205 doctrine) —
       // and the preview uuid is no routine row anyway.
@@ -971,7 +1020,8 @@ export default function RoutineEditorView() {
       if (openedRef.current?.kind === 'transition' && version !== versionAtLoadRef.current) {
         reportTutorialAction({ type: 'transition-edited', artifact: uuid, version });
       }
-      saveTimer.current = setTimeout(() => {
+      const save = () => {
+        flushSave.current = null;
         const o = openedRef.current;
         if (o?.uuid !== uuid) return; // A stale pair timer must never fall through to Routine save.
         if (o?.kind === 'transition' && o.reviewTakeUuid) return; // review: Promote only
@@ -992,20 +1042,8 @@ export default function RoutineEditorView() {
           // Draft posture: an unsaved seed with no real change persists
           // nothing (auditioning a blank draft leaves no trace).
           if (!exists && !dirty) return;
-          const original = pairSourceRef.current?.uuid === uuid ? pairSourceRef.current.data : null;
-          if (!original) return;
-          const edited = editedPairTransition(edits, p.edits, {
-            original,
-            durationBeats: p.sourceDurationBeats,
-            secPerBeat: p.secPerBeat,
-          });
-          const a = trackLookupRef.current.get(o.aTrackId);
-          const b = trackLookupRef.current.get(o.bTrackId);
-          if (!a || !b) return;
-          const rateB = incomingRate(edited, a.bpm ?? null, b.bpm ?? null);
-          const authored = pairAuthoringTransition(edited, rateB);
-          const data = dirty ? normalizePairWindow(authored, pairBounds(authored,
-            { a: a.duration_secs ?? 0, b: b.duration_secs ?? 0 }, rateB), rateB) : original;
+          const data = projectPair(o, edits);
+          if (!data) return;
           const items = rows.map((r) => ({
             uuid: r.uuid,
             name: r.name,
@@ -1071,9 +1109,16 @@ export default function RoutineEditorView() {
             queryClient.setQueryData(['routine', uuid], d);
           })
           .catch((err) => console.error('routine edits autosave failed', err));
-      }, 700);
+      };
+      saveTimer.current = setTimeout(save, 700);
+      if (version !== versionAtLoadRef.current) {
+        flushSave.current = () => {
+          if (saveTimer.current) clearTimeout(saveTimer.current);
+          save();
+        };
+      }
     });
-  }, [draftStore, queryClient, toast, saveAuthored]);
+  }, [draftStore, queryClient, toast, saveAuthored, projectPair]);
   useEffect(
     () => () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -1213,7 +1258,10 @@ export default function RoutineEditorView() {
     });
     return {
       ...baseEditor,
-      pairBounds: { handover: bounds.handover ? {
+      pairBounds: {
+        earliestEnter: toBeat(Math.max(0, transition.startSec - transition.bInSec / rateB)),
+        latestExit: toBeat(Math.min(aEndMixTime(transition, durations.a), bEnd) - 1e-6),
+        handover: bounds.handover ? {
         enter: toBeat(bounds.handover.enter), exit: toBeat(bounds.handover.exit),
       } : null },
       planned: {
@@ -1918,6 +1966,7 @@ export default function RoutineEditorView() {
             )}
           </span>
         )}
+        {setCtx && browseMixes && <button className="btn btn-mini" onClick={() => setBrowseMixes(false)}>Set transitions</button>}
         {setCtx && (
           <button
             className="btn btn-mini re-setctx"
@@ -2199,7 +2248,11 @@ export default function RoutineEditorView() {
             />
           )}
         </div>
-        <MixPicker
+        {setCtx && viewActive && !browseMixes ? (
+          <SetMixList {...setCtx} routines={routineRows} busy={openFlowBusy}
+            title={id => trackById(id)?.title || `Track ${id}`}
+            onBrowse={() => setBrowseMixes(true)} />
+        ) : <MixPicker
           openPair={openPairForPicker}
           openRefKey={openRefKey}
           tracks={allTracks}
@@ -2229,7 +2282,7 @@ export default function RoutineEditorView() {
             if (opened?.kind === 'transition' && opened.uuid === ref.uuid) setOpened(null);
           }}
           trackById={trackById}
-        />
+        />}
       </div>
     </div>
   );

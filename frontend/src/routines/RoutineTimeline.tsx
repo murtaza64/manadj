@@ -26,6 +26,7 @@
  * added (double-click), dragged, retimed, deleted, and — backward only —
  * given a repeat count (the loop doctrine, CONTEXT.md Jump event).
  */
+import { drawHotCues, drawMixRuns } from './mixWave';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { registerDiagnostics } from '../feedback/diagnostics';
 import { useViewActive } from '../contexts/viewActive';
@@ -34,27 +35,24 @@ import { reportTutorialAction } from '../tutorials/engine';
 import { primaryModName } from '../utils/platform';
 import type { DecodedWaveform } from '../waveform/blob';
 import type { ColumnModulation } from '../sets/ladderWaveStyle';
-import { drawStyledRuns } from '../sessions/waveformLanes';
-import type { TimeAxis } from '../sessions/timelineModel';
 import { channelFaderToGain, trimToGain } from '../playback/mixerMath';
 import { eqValueToGain } from '../playback/graph';
 import { useStyleSlot } from '../waveform/styleSlots';
-import { cueCssColor } from '../hotcues/palette';
 import { ROUTINE_ACCENT } from '../theme/routineColor';
-import { FILTER_LPF_COLOR } from '../theme/automationColors';
+import { CONTROL_LANE_ID, STRIP_H, drawLaneSteps, sizedCtx } from './laneDrawing';
+import { LaneStrip, LaneToggles } from './LaneStrip';
 import { hexToRgbTriplet } from '../theme/deckColors';
 import { LaneCanvas } from '../editor/LaneCanvas';
 import { BeatFxRows } from './BeatFxRows';
 import { deleteSelected } from '../editor/laneSelection';
-import { fillColorAt, NEUTRAL_EPS, strokeColorAt } from '../editor/laneShade';
+import { NEUTRAL_EPS } from '../editor/laneShade';
 import { engineIdToOpenKey } from '../utils/keyUtils';
 import { getBpmColor, getKeyColor } from '../utils/displayColors';
-import { Knob } from '../components/performance/MixerStrip';
+import { TrimKnob } from './TrimKnob';
 import {
   BEAT_TIER_DIM,
   BEAT_TIER_FULL,
   beatTierStyle,
-  drawCueFlag,
   LADDER_GOLD_RGB,
   WAVE_BG_COLOR,
 } from '../theme/markers';
@@ -73,7 +71,8 @@ import {
 } from '../sets/routinePlan';
 import { AUDITION_MARGIN_BEATS, type RoutinePlayer } from './RoutinePlayer';
 import type { RoutineDraftStore } from './routineDraftStore';
-import type { AuthoredJump, AuthoredPause, RoutineEdits } from './routineDraft';
+import { laneKey, type AuthoredJump, type AuthoredPause, type RoutineEdits } from './routineDraft';
+import { movePairFade } from './pairFade';
 import { traceDrawRuns, type BeatRun } from './routineWaveRuns';
 import { createWaveformViewport } from './waveformViewport';
 import { isTrackDrag, readTrackDragPayload } from '../selection/trackDrag';
@@ -88,11 +87,9 @@ import {
   slotDownbeatMarks,
   slotLadderMarks,
   trimLaneAverage,
-  trimForAverage,
   type SlotLadderMarks,
   type TrackMeter,
   slotLaneColors,
-  SLOT_LANE_LABELS,
   SLOT_LANE_ORDER,
   type SlotLaneControl,
   type EditorRoutine,
@@ -103,9 +100,6 @@ import {
 const WAVE_H = 64;
 /** Minimum scroll room outside the saved artifact. */
 const SCROLL_SLACK_BEATS = 128;
-const STRIP_H = 22;
-/** Editing wants room for breakpoints (gh#190 iteration: taller). */
-const STRIP_H_AUTHORED = 56;
 const RULER_H = 24;
 const PAD_BEATS = 4;
 /** The tinted slot-panel column overlays the timeline's left edge — fit
@@ -123,16 +117,6 @@ const DEFAULT_LANES: SlotLaneControl[] = ['fader', 'eqLow', 'filter'];
 const NOMINAL_SLOT_GAIN = channelFaderToGain(1) * trimToGain(0.5);
 
 type AuthorableLaneControl = SlotLaneControl;
-const CONTROL_LANE_ID: Record<AuthorableLaneControl, LaneId> = {
-  fader: 'faderA',
-  // Scroll identity only; trim semantics come from LaneCanvas's kind.
-  trim: 'eqLowA',
-  eqLow: 'eqLowA',
-  eqMid: 'eqMidA',
-  eqHigh: 'eqHighA',
-  filter: 'filterA',
-};
-
 export interface TrimRange {
   startBeat: number;
   endBeat: number;
@@ -150,28 +134,6 @@ function markerBeat(m: JumpMarker): number {
 }
 
 type PopoverState = { marker: JumpMarker; x: number } | null;
-
-/** Size a canvas's backing store WITHOUT the per-frame realloc (#221
- * perf pass): assigning .width/.height every draw frees + reallocates the
- * GPU-backed store for every canvas on every scroll step (ruler + N waves
- * + N strips). Only assign on real size changes; otherwise clear. Returns
- * the 2d context, dpr-transformed. */
-function sizedCtx(
-  canvas: HTMLCanvasElement,
-  cssW: number,
-  cssH: number,
-  dpr: number
-): CanvasRenderingContext2D | null {
-  const w = Math.round(cssW * dpr);
-  const h = Math.round(cssH * dpr);
-  if (canvas.width !== w) canvas.width = w;
-  if (canvas.height !== h) canvas.height = h;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, cssW, cssH);
-  return ctx;
-}
 
 export function RoutineTimeline({
   editor,
@@ -967,6 +929,41 @@ export function RoutineTimeline({
     window.addEventListener('pointercancel', finish);
   };
 
+  // Pair boundaries are derived from sound, so edit the fader that
+  // owns each edge. Routine playback bounds would be lost on pair save.
+  const dragPairEdge = (enter: boolean, e: React.PointerEvent) => {
+    const bounds = editor.pairBounds;
+    const handover = bounds?.handover;
+    if (!handover || pxPerBeat <= 0 || e.button !== 0 || mode !== 'select') return;
+    e.stopPropagation();
+    e.preventDefault();
+    const slot = enter ? '1' : '0';
+    const lane = edits.lanes[laneKey(slot, 'fader')];
+    if (!lane?.length) return;
+    const origin = enter ? handover.enter : handover.exit;
+    const min = enter ? bounds.earliestEnter ?? authoringStart : handover.enter;
+    const max = enter ? handover.exit : bounds.latestExit ?? duration;
+    const initial = draftStore.getSnapshot().routineUuid;
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId !== e.pointerId || draftStore.getSnapshot().routineUuid !== initial) return;
+      const raw = origin + (ev.clientX - e.clientX) / pxPerBeat;
+      const beat = raw === origin ? origin :
+        Math.max(min, Math.min(max, ev.shiftKey ? raw : Math.round(raw * 4) / 4));
+      draftStore.setLane(slot, 'fader', beat === origin ? lane : movePairFade(lane, enter, beat));
+    };
+    const finish = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('blur', finish);
+      draftStore.endGesture();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+    window.addEventListener('blur', finish);
+  };
+
   // ── Trim handle drag (tier 3) ────────────────────────────────────────
   const trimDrag = useRef<'start' | 'end' | null>(null);
   const trimRef = useRef(trim);
@@ -1428,7 +1425,7 @@ export function RoutineTimeline({
         const ladder = slotLadders[slot.slot];
         if (ladder) drawLadder(ctx, ladder, xAt, width, STRIP_H, 'strip');
         else drawGrid(ctx, gridLines, xAt, width, STRIP_H, 'strip');
-        drawLaneSteps(ctx, slot, control, colors[control], {
+        drawLaneSteps(ctx, createSlotLaneCursor(slot, control), slot.lanes[control].length > 0, control, colors[control], {
           width,
           stripH: STRIP_H,
           scrollBeat,
@@ -1710,86 +1707,17 @@ export function RoutineTimeline({
           )}
         </div>
         {/* Offset the raw envelope; resetting the knob preserves authored nodes. */}
-        {(() => {
-          const linear = !!slot.lanes.authored?.trim;
-          const unoffsetTrimAvg = trimLaneAverage(
-            slot.lanes.trim,
-            duration,
-            slot.lanes.defaults.trim,
-            { linear }
-          );
-          const avgTrim = trimLaneAverage(slot.lanes.trim, duration, slot.lanes.defaults.trim, {
-            linear,
-            offset: slot.trim - 0.5,
-          });
-          if (pairMode) {
-            // #221 gate: a Transition has no trim field — an
-            // audible-but-unsaved knob would lie on save.
-            return (
-              <span
-                className="rt-sp-trim rt-sp-trim-off"
-                title="Trim is not part of the Transition artifact (yet) — ride the fader lane instead"
-              />
-            );
-          }
-          return (
-            <div
-              className={`rt-sp-trim${slot.trim !== 0.5 ? ' on' : ''}`}
-              title="Channel trim: the current envelope average, including your offset. Double-click removes the offset without changing the envelope."
-              onPointerUp={() => draftStore.endGesture()}
-              onPointerCancel={() => draftStore.endGesture()}
-              onDoubleClick={() => draftStore.endGesture()}
-              onWheel={(e) => {
-                e.stopPropagation();
-                draftStore.endGesture();
-              }}
-            >
-              <Knob
-                label={
-                  Math.abs(avgTrim - 0.5) < 1e-3
-                    ? 'TRIM'
-                    : `${avgTrim > 0.5 ? '+' : ''}${(
-                        20 * Math.log10(trimToGain(avgTrim) / trimToGain(0.5))
-                      ).toFixed(1)}dB`
-                }
-                min={0}
-                max={1}
-                defaultValue={unoffsetTrimAvg}
-                value={avgTrim}
-                onChange={(v) =>
-                  draftStore.setTrim(
-                    slot.slotId,
-                    trimForAverage(slot.lanes.trim, duration, slot.lanes.defaults.trim, linear, v)
-                  )
-                }
-              />
-            </div>
-          );
-        })()}
-        <div className="rt-lanetoggles">
-          {SLOT_LANE_ORDER.map((control) => {
-            const on = lanesFor(slot.slotId).includes(control);
-            return (
-              <button
-                key={control}
-                className={`rt-lanetoggle${on ? ' on' : ''}`}
-                style={{
-                  borderColor: colors[control],
-                  color: on ? '#0b0b0b' : colors[control],
-                  background: on ? colors[control] : 'transparent',
-                }}
-                title={`${on ? 'Hide' : 'Show'} ${SLOT_LANE_LABELS[control]} lane`}
-                aria-pressed={on}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleLane(slot.slotId, control);
-                }}
-              >
-                {SLOT_LANE_LABELS[control][0]}
-              </button>
-            );
-          })}
-        </div>
+        {pairMode ? (
+          <span className="rt-sp-trim rt-sp-trim-off"
+            title="Trim is not part of the Transition artifact (yet) — ride the fader lane instead" />
+        ) : (
+          <TrimKnob points={slot.lanes.trim} duration={duration} fallback={slot.lanes.defaults.trim}
+            linear={!!slot.lanes.authored?.trim} trim={slot.trim}
+            setTrim={(v) => draftStore.setTrim(slot.slotId, v)}
+            endGesture={() => draftStore.endGesture()} />
+        )}
+        <LaneToggles lanes={lanesFor(slot.slotId)} colors={colors}
+          toggleLane={(control) => toggleLane(slot.slotId, control)} />
       </div>
     );
   }), [planned, tracks, edits, pairMode, draftStore, bakedEntryBySlotId, duration, lanesFor, toggleLane, authored, onRemoveSlot]);
@@ -2138,10 +2066,16 @@ export function RoutineTimeline({
                 // Collapsed edited lane (gh#208): compact strip, envelope
                 // read-only; expand re-opens the breakpoint editor.
                 const collapsed = authored && !!collapsedLanes[key];
-                const h = authored && !collapsed ? STRIP_H_AUTHORED : STRIP_H;
                 const editable = control !== 'trim' || !pairMode;
                 return (
-                  <div className="rt-lanestrip" data-tutorial-control={control} key={control} style={{ height: h }}>
+                  <LaneStrip key={control} control={control} color={colors[control]}
+                    authored={authored} collapsed={collapsed} editable={editable}
+                    toggleCollapsed={() => toggleLaneCollapsed(key)}
+                    edit={() => authorLane(slot, control)}
+                    reset={() => {
+                      draftStore.clearLane(slot.slotId, control);
+                      setCollapsedLanes((p) => ({ ...p, [key]: false }));
+                    }}>
                     {(!authored || collapsed) && (
                       <canvas
                         ref={(el) => {
@@ -2155,53 +2089,7 @@ export function RoutineTimeline({
                       !collapsed &&
                       editable &&
                       laneCanvasFor(slot, control, colors[control])}
-                    <span className="rt-laneedge" style={{ background: colors[control] }} />
-                    <span className="rt-lanelabel" style={{ color: colors[control] }}>
-                      {SLOT_LANE_LABELS[control]}
-                      {authored ? ' ✎' : ''}
-                    </span>
-                    {authored && editable && (
-                      <button
-                        className="rt-laneauthor rt-lanecollapse"
-                        title={
-                          collapsed
-                            ? 'Expand — re-open the breakpoint editor for this edited lane'
-                            : 'Collapse this edited lane to strip height (envelope keeps playing; expand next to the ↺)'
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleLaneCollapsed(key);
-                        }}
-                      >
-                        {collapsed ? '✎' : '⊟'}
-                      </button>
-                    )}
-                    {/* Restore (↺) hides while EXPANDED (gh#208 review
-                        feedback) — mid-editing it reads as a footgun next
-                        to the collapse button; it lives on the collapsed
-                        strip instead. */}
-                    {editable && (!authored || collapsed) && (
-                      <button
-                        className={`rt-laneauthor${authored ? ' rt-lanereset' : ''}`}
-                        title={
-                          authored
-                            ? 'Discard the edited envelope — the recorded lane plays again'
-                            : 'Edit this lane: drag nodes; click the line at the preview to add; drag blank space to rectangle-select; double-click a node to delete'
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (authored) {
-                            draftStore.clearLane(slot.slotId, control);
-                            // Don't let a stale collapsed flag greet the
-                            // next authoring session at strip height.
-                            setCollapsedLanes((p) => ({ ...p, [key]: false }));
-                          } else authorLane(slot, control);
-                        }}
-                      >
-                        {authored ? '↺' : '✎'}
-                      </button>
-                    )}
-                  </div>
+                  </LaneStrip>
                 );
               })}
             </div>
@@ -2229,7 +2117,16 @@ export function RoutineTimeline({
           if (x < -2 || x > width + 2) return null;
           return (
             <div key={i} className="rt-boundaryline" style={{ transform: `translateX(${x}px)` }}>
-              <span className="rt-boundarylabel">{i === 0 ? 'ENTER' : 'EXIT'}</span>
+              {editor.pairBounds && mode === 'select' && (
+                <div className={i === 0 ? 'rt-pair-edge enter' : 'rt-pair-edge exit'}
+                  title={`Drag ${i === 0 ? 'ENTER (incoming fader)' : 'EXIT (outgoing fader)'} · Shift for fine adjustment`}
+                  onPointerDown={e => dragPairEdge(i === 0, e)}>
+                  {i === 0 ? 'ENTER' : 'EXIT'}
+                </div>
+              )}
+              <span className="rt-boundarylabel"
+                style={editor.pairBounds && mode === 'select' ? { pointerEvents: 'auto', cursor: 'ew-resize' } : undefined}
+                onPointerDown={e => dragPairEdge(i === 0, e)}>{i === 0 ? 'ENTER' : 'EXIT'}</span>
             </div>
           );
         })}
@@ -2595,22 +2492,6 @@ function drawSlotWave(
     waveH: number;
   }
 ): void {
-  const live = runs.filter((r) => !r.held && r.b1 > r.b0);
-  if (live.length === 0) return;
-  const b0 = Math.min(...live.map((r) => r.b0));
-  const b1 = Math.max(...live.map((r) => r.b1));
-  if (b1 <= b0) return;
-  const px0 = geo.xAt(b0);
-  const px1 = geo.xAt(b1);
-  const axis: TimeAxis = {
-    segments: [{ start: b0, end: b1, px0, px1, collapsed: false }],
-    tToPx: (t) => px0 + ((t - b0) / (b1 - b0)) * (px1 - px0),
-    pxToT: (x) => b0 + ((x - px0) / Math.max(px1 - px0, 1e-9)) * (b1 - b0),
-    totalPx: px1,
-    visibleDurationS: b1 - b0,
-    pxPerSec: (px1 - px0) / (b1 - b0),
-  };
-  const laneGeo = { width: geo.width, yOffset: 0, height: geo.waveH, x0: 0, x1: geo.width };
   // Columns advance left→right: the monotonic cursor replaces per-column
   // binary searches (#221 perf pass 2).
   const lanesAt = createSlotLanesCursor(modSlot);
@@ -2628,56 +2509,7 @@ function drawSlotWave(
       ),
     };
   };
-  drawStyledRuns(
-    ctx,
-    wave,
-    styleId,
-    params,
-    live.map((r) => ({ t0: r.b0, t1: r.b1, ph0: r.ph0, ph1: r.ph1 })),
-    axis,
-    laneGeo,
-    modulate
-  );
-}
-
-/** Hotcue poles + numbered flags — the V2 renderer's exact idiom (2px
- * full-height pole, numbered square flag off the pole's right at the top
- * edge). A cue draws once per run whose track range contains it. */
-function drawHotCues(
-  ctx: CanvasRenderingContext2D,
-  cues: HotCue[],
-  runs: BeatRun[],
-  xAt: (beat: number) => number,
-  width: number,
-  waveH: number
-): void {
-  if (cues.length === 0) return;
-  for (const run of runs) {
-    if (run.held) continue; // a held frame has no meaningful cue x
-    const lo = Math.min(run.ph0, run.ph1);
-    const hi = Math.max(run.ph0, run.ph1);
-    if (hi <= lo) continue;
-    const rx0 = xAt(run.b0);
-    const rx1 = xAt(run.b1);
-    for (const cue of cues) {
-      const t = cue.time_seconds;
-      if (t < lo || t > hi) continue;
-      const f = (t - run.ph0) / (run.ph1 - run.ph0);
-      const x = rx0 + f * (rx1 - rx0);
-      if (x < -2 || x > width + 2) continue;
-      // The shared 'full' flag (theme/markers, gh#201: the 13px die dies).
-      // LEFT-ALIGNED pole (gh#190 iteration): the pole's LEFT edge is the
-      // quantum, exactly like the gridlines' left-aligned rects — a cue
-      // on a beat sits flush on its gridline, not a pixel astride it
-      // (drawCueFlag centers the pole, so offset by half its width).
-      drawCueFlag(ctx, x + 1, {
-        color: cueCssColor(cue.slot_number, cue.color),
-        variant: 'full',
-        height: waveH,
-        slot: cue.slot_number,
-      });
-    }
-  }
+  drawMixRuns(ctx, wave, styleId, params, runs, modulate, geo);
 }
 
 /** First beat at which the slot is AUDIBLE under its EFFECTIVE lanes
@@ -2702,178 +2534,4 @@ function firstAudibleBeat(
     }
   }
   return fallback;
-}
-
-/** Recorded lane steps in the editor's strip geometry (gh#190 items 1-3):
- * a step polyline + AREA FILL in the lane's color over the flat strip —
- * fader/EQ fill from the bottom (energy present, the LaneCanvas
- * doctrine), FILTER fills from its CENTER (bipolar) with the hi/lo hue
- * split (HPF above = base, LPF below = warm). EQ/filter strips carry a
- * neutral center guide. The default renders dim when nothing was
- * recorded (the lane plays its default). */
-function drawLaneSteps(
-  ctx: CanvasRenderingContext2D,
-  slot: PlannedRoutineSlot,
-  control: SlotLaneControl,
-  color: string,
-  geo: {
-    width: number;
-    stripH: number;
-    scrollBeat: number;
-    pxPerBeat: number;
-    startBeat: number;
-    endBeat: number;
-    /** gh#206: TRIM renders DEVIATIONS around the slot's average — this is
-     * that average (recorded avg + knob offset); the wiggle centers on the
-     * strip's middle guide. */
-    trimCenter?: number;
-  }
-): void {
-  const points = control === 'filter' ? slot.lanes.filter : slot.lanes[control];
-  const recorded = points.length > 0;
-  const yOf = (v: number) => geo.stripH - 2 - v * (geo.stripH - 4);
-  const bipolar = control === 'filter';
-  const centerY = yOf(0.5);
-
-  // Neutral center guide (gh#190 item 1) — EQ/filter rest at center.
-  if (control !== 'fader') {
-    ctx.fillStyle = 'rgba(255,255,255,0.13)';
-    ctx.fillRect(0, centerY, geo.width, 1);
-  }
-
-  // Sample the lane per pixel into contiguous spans (pen breaks outside
-  // the authoring extent).
-  const spans: { x0: number; ys: number[]; vs: number[] }[] = [];
-  let cur: { x0: number; ys: number[]; vs: number[] } | null = null;
-  const valueAt = createSlotLaneCursor(slot, control);
-  for (let x = 0; x < geo.width; x++) {
-    const beat = geo.scrollBeat + (x + 0.5) / geo.pxPerBeat;
-    if (beat < geo.startBeat || beat > geo.endBeat) {
-      cur = null;
-      continue;
-    }
-    const value = valueAt(beat);
-    const v =
-      control === 'fader'
-        ? value
-        : control === 'trim'
-          ? Math.max(0, Math.min(1, 0.5 + (value - (geo.trimCenter ?? 0.5))))
-          : control === 'filter'
-            ? (value + 1) / 2
-            : value;
-    if (!cur) {
-      cur = { x0: x, ys: [], vs: [] };
-      spans.push(cur);
-    }
-    cur.ys.push(yOf(v));
-    cur.vs.push(v);
-  }
-
-  // Recorded fader/EQ/filter strips wear the SAME deviation ramp as the
-  // editing lanes (#221 redirect: greyer near neutral, deck color with
-  // deviation, filter hue-split by side) — the collapsed strip and the
-  // breakpoint editor read as one vocabulary. Color rides a horizontal
-  // gradient sampled along the curve (a first cut flat-filled
-  // constant-value runs, which BANDED on slow continuous rides — the
-  // smoothness feedback); one fill + one stroke per span.
-  if (recorded && control !== 'trim') {
-    const laneId: LaneId =
-      control === 'fader' ? 'faderA' : control === 'filter' ? 'filterA' : 'eqLowA';
-    const baseY = bipolar ? centerY + 0.5 : geo.stripH - 1;
-    const SAMPLE_PX = 4;
-    ctx.lineWidth = 1.4;
-    for (const span of spans) {
-      const n = span.ys.length;
-      if (n === 0) continue;
-      const x0 = span.x0;
-      const x1 = span.x0 + n - 1;
-      const gradFor = (colorAt: (id: LaneId, c: string, v: number) => string) => {
-        if (n < 2) return colorAt(laneId, color, span.vs[0]);
-        const g = ctx.createLinearGradient(x0, 0, x1, 0);
-        let value = span.vs[0];
-        let css = colorAt(laneId, color, value);
-        let lastStop = 0;
-        g.addColorStop(0, css);
-        for (let i = SAMPLE_PX; i < n; i += SAMPLE_PX) {
-          if (span.vs[i] === value) continue;
-          // Preserve both ends of a plateau, not hundreds of identical stops.
-          if (lastStop !== i - SAMPLE_PX) g.addColorStop((i - SAMPLE_PX) / (n - 1), css);
-          value = span.vs[i];
-          css = colorAt(laneId, color, value);
-          g.addColorStop(i / (n - 1), css);
-          lastStop = i;
-        }
-        const lastSample = Math.floor((n - 1) / SAMPLE_PX) * SAMPLE_PX;
-        if (span.vs[n - 1] !== value && lastStop !== lastSample) g.addColorStop(lastSample / (n - 1), css);
-        g.addColorStop(1, colorAt(laneId, color, span.vs[n - 1]));
-        return g;
-      };
-      ctx.fillStyle = gradFor(fillColorAt);
-      ctx.beginPath();
-      ctx.moveTo(x0, baseY);
-      span.ys.forEach((y, i) => {
-        if (i > 0 && i < n - 1 && y === span.ys[i - 1] && y === span.ys[i + 1]) return;
-        ctx.lineTo(x0 + i, y);
-      });
-      ctx.lineTo(x1, baseY);
-      ctx.closePath();
-      ctx.fill();
-      ctx.strokeStyle = gradFor(strokeColorAt);
-      ctx.beginPath();
-      span.ys.forEach((y, i) => {
-        if (i === 0) ctx.moveTo(x0, y);
-        else if (i < n - 1 && y === span.ys[i - 1] && y === span.ys[i + 1]) return;
-        else ctx.lineTo(x0 + i, y);
-      });
-      ctx.stroke();
-    }
-    return;
-  }
-
-  const fillAlpha = recorded ? 0.2 : 0.07;
-  const strokeAlpha = recorded ? 0.95 : 0.28;
-  // Filter hi/lo: the curve/fill above center wears the base color, the
-  // below-center (LPF) side the warm one — clip-rect per side.
-  const sides: { color: string; clip: [number, number] | null }[] = bipolar
-    ? [
-        { color, clip: [0, centerY + 0.5] },
-        { color: FILTER_LPF_COLOR, clip: [centerY + 0.5, geo.stripH] },
-      ]
-    : [{ color, clip: null }];
-
-  for (const side of sides) {
-    ctx.save();
-    if (side.clip) {
-      ctx.beginPath();
-      ctx.rect(0, side.clip[0], geo.width, side.clip[1] - side.clip[0]);
-      ctx.clip();
-    }
-    // Area fill (gh#190 item 2): to the bottom for fader/EQ, to the
-    // center for filter.
-    const baseY = bipolar ? centerY + 0.5 : geo.stripH - 1;
-    ctx.fillStyle = side.color;
-    ctx.globalAlpha = fillAlpha;
-    for (const span of spans) {
-      ctx.beginPath();
-      ctx.moveTo(span.x0, baseY);
-      span.ys.forEach((y, i) => ctx.lineTo(span.x0 + i, y));
-      ctx.lineTo(span.x0 + span.ys.length - 1, baseY);
-      ctx.closePath();
-      ctx.fill();
-    }
-    // Step polyline.
-    ctx.strokeStyle = side.color;
-    ctx.globalAlpha = strokeAlpha;
-    ctx.lineWidth = 1.4;
-    for (const span of spans) {
-      ctx.beginPath();
-      span.ys.forEach((y, i) => {
-        if (i === 0) ctx.moveTo(span.x0, y);
-        else ctx.lineTo(span.x0 + i, y);
-      });
-      ctx.stroke();
-    }
-    ctx.restore();
-    ctx.globalAlpha = 1;
-  }
 }

@@ -1,3 +1,4 @@
+import { WaveMixer } from './WaveMixer';
 /**
  * One Deck panel + its full-width waveform — deck-blind: everything reads
  * the nearest <DeckScope>, so the same component renders every Deck A–D.
@@ -214,9 +215,11 @@ function useTrackEdit(track: Track | null) {
 // ── Waveform ─────────────────────────────────────────────────────────────
 
 export function DeckWaveform({
+  showMixer = false,
   visibleSeconds,
   onVisibleSecondsChange,
 }: {
+  showMixer?: boolean;
   /** The one zoom all four Decks share (WALL-CLOCK seconds) — held by the view. */
   visibleSeconds: number;
   onVisibleSecondsChange: (seconds: number) => void;
@@ -464,6 +467,9 @@ export function DeckWaveform({
           pixels only — the waveform body is never tinted. */}
       <canvas ref={fillCanvasRef} className="perf-wave-fader-fill" />
       <OutputDelayCue engine={engine} active={viewActive}/>
+      {showMixer && loadedTrack && (
+        <WaveMixer strip={automationGhost ?? channelState} trim={channelState.trim} />
+      )}
       <WebGLWaveform
         playheadState={visualState}
         trackId={loadedTrack?.id ?? null}

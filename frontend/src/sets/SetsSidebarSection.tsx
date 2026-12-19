@@ -38,6 +38,7 @@ const SET_COLORS: Array<{ label: string; value: string }> = [
 ];
 
 interface SetsSidebarSectionProps {
+  standalone?: boolean;
   selectedSetId: number | null;
   onSelectSet: (id: number) => void;
   /** The selected Set was deleted — eject the view (parent decides where). */
@@ -52,6 +53,7 @@ interface SetsSidebarSectionProps {
 }
 
 export default function SetsSidebarSection({
+  standalone = false,
   selectedSetId,
   onSelectSet,
   onSelectedSetDeleted,
@@ -62,9 +64,10 @@ export default function SetsSidebarSection({
   const queryClient = useQueryClient();
   const showToast = useToast();
   const [newName, setNewName] = useState('');
-  const collapsed = useSyncExternalStore(subscribeSidebarSections, () =>
+  const storedCollapsed = useSyncExternalStore(subscribeSidebarSections, () =>
     isSidebarSectionCollapsed('sets')
   );
+  const collapsed = !standalone && storedCollapsed;
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [dragOverSetId, setDragOverSetId] = useState<number | null>(null);
@@ -168,7 +171,7 @@ export default function SetsSidebarSection({
   return (
     <>
       <div data-tour="sets.sidebar">
-        <SidebarSectionHeader id="sets" label="Sets" />
+        {!standalone && <SidebarSectionHeader id="sets" label="Sets" />}
         {/* Empty-state guidance (feature-tour #283) */}
         {!collapsed && !isLoading && sets.length === 0 && !creating && (
           <div style={{ padding: '8px 12px', color: 'var(--overlay1)' }}>

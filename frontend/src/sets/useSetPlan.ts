@@ -30,6 +30,7 @@ import {
 } from '../editor/pairStore';
 import type { HotCue, Track } from '../types';
 import { parseEdits } from '../routines/routineDraft';
+import type { SetMixPreview } from './setMixPreview';
 import { resolvePlanPins } from './adjacency';
 import { getRoutineCast, primeRoutineCasts } from './routineCasts';
 
@@ -148,9 +149,16 @@ export function useSetPlan(
   trackMap: Map<number, Track> | undefined,
   /** The Set's Tempo policy (sets 06); absent while the row loads —
    * planned as Riding at the tuned return speed. */
-  tempo?: { policy: 'riding' | 'fixed'; setTempoBpm: number | null }
+  tempo?: { policy: 'riding' | 'fixed'; setTempoBpm: number | null },
+  preview?: SetMixPreview
 ): SetPlan | undefined {
-  return useSetPlanParts(entries, trackMap, tempo).plan;
+  const { input, plan } = useSetPlanParts(entries, trackMap, tempo);
+  return useMemo(() => {
+    if (!input || !preview?.data || !preview.uuid) return plan;
+    const pin = input.entries.find(e => e.trackId === preview.headTrackId)?.pin;
+    if (pin?.kind !== 'transition' || pin.uuid !== preview.uuid) return plan;
+    return planSet({ ...input, transitionsByUuid: { ...input.transitionsByUuid, [preview.uuid]: preview.data } });
+  }, [input, plan, preview]);
 }
 
 /**

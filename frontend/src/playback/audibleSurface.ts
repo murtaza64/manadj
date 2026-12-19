@@ -21,7 +21,7 @@ import type { ChannelId } from './mixer';
 import { CHANNEL_IDS } from './mixer';
 import type { JogProfile } from '../midi/jogCalibration';
 
-export type AudibleSurfaceId = 'shared' | 'editor' | 'routine-editor' | 'conductor' | 'replay';
+export type AudibleSurfaceId = 'shared' | 'editor' | 'routine-editor' | 'conductor' | 'replay' | 'arrangement';
 
 /** Transport-class gestures (the ones that can start audio). Absent
  * handlers mean the gesture has no meaning on that surface — dropped. */

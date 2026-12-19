@@ -41,6 +41,7 @@ import type { JumpEvent, LaneId, LanePoint, Lanes, Transition } from '../editor/
 import { channelFaderToGain, crossfaderGains } from '../playback/mixerMath';
 import type { TransitionScratch } from '../editor/mixModel';
 import { slotScratchClips, type RecordedScratchClip } from '../sets/routineScratch';
+import { DEFAULT_DETECTOR_PARAMS } from './events';
 import type { CaptureChannel, CaptureEvent, InitDeckState } from './events';
 import { deriveTransitionBeatFx } from '../editor/beatFxLane';
 
@@ -652,7 +653,7 @@ function buildLanes(
     if (Math.abs(last.y - y) < 1e-9) return;
     // Step shoulder so slams stay vertical after linear interpolation.
     if (x - last.x > 2 * STEP_EPS) pts.push({ x: x - STEP_EPS, y: last.y });
-    pts.push({ x: Math.min(1, Math.max(last.x, x)), y });
+    pts.push({ x: Math.max(last.x, x), y });
   };
 
   const ALL_LANES: LaneId[] = [
@@ -697,6 +698,29 @@ function buildLanes(
       touched.push(`filter${role(ch)}` as LaneId);
     }
     for (const id of touched) push(id, x, laneValue(id));
+  }
+
+  // Detection ends at the audibility threshold, often one controller
+  // sample before the fader reaches zero. Preserve a continuous close
+  // in the padding. Extending only the lane keeps the commit anchor and
+  // jumps unchanged (pairAuthoringTransition expands the frame).
+  const tail: LanePoint[] = [];
+  let last = state.decks[out].fader;
+  for (const e of input.events) {
+    if (e.t < windowEndS || e.t > windowEndS + DEFAULT_DETECTOR_PARAMS.padS) continue;
+    if (e.kind === 'transport' && e.channel === out) {
+      if (e.action === 'pause' && e.t === windowEndS) push('faderA', 1, 0);
+      break;
+    }
+    if (e.t === windowEndS || e.kind !== 'control' || e.channel !== out || e.control !== 'fader') continue;
+    if (e.value > last + SIMPLIFY_EPS) break;
+    last = e.value;
+    state.decks[out].fader = last;
+    tail.push({ x: (e.t - windowStartS) / windowLen, y: faderY(out) });
+    if (last <= VARIES_EPS) {
+      for (const point of tail) push('faderA', point.x, point.y);
+      break;
+    }
   }
 
   const lanes: Lanes = {};

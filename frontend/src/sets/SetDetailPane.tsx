@@ -1,3 +1,5 @@
+import { PracticeFlag } from './PracticeFlag';
+import { openArrangement } from '../arrangement/open';
 /**
  * The Set detail pane (sets 01+02): replaces the track table on the
  * browse surface when a Set is selected. Ordered track rows on a shared
@@ -175,6 +177,7 @@ import {
 } from './setStore';
 import SetSuggestions, { type SuggestTarget } from './SetSuggestions';
 import { ArchivedTrackFlag, ArchivedTrackRowMark } from './archivedFlag';
+import { setMixKey, type SetMixPreview } from './setMixPreview';
 import './SetDetailPane.css';
 
 const EMPTY_EVIDENCE: { transitions: TransitionEvidence[]; takes: TakeEvidence[] } = {
@@ -434,10 +437,14 @@ export default function SetDetailPane({ setId, onLoadToDeck }: SetDetailPaneProp
   // ── Playback plan (sets 03): drives the ladder + played durations ────
   // The Set's Tempo policy (sets 06) shapes the plan: Riding ramps or
   // Fixed global rate scaling.
+  const { data: mixPreview } = useQuery<SetMixPreview>({
+    queryKey: setMixKey(setId), enabled: false, queryFn: () => null,
+  });
   const plan = useSetPlan(
     entries,
     trackMap,
-    set ? { policy: set.tempo_policy, setTempoBpm: set.set_tempo_bpm } : undefined
+    set ? { policy: set.tempo_policy, setTempoBpm: set.set_tempo_bpm } : undefined,
+    mixPreview
   );
   // Stale-while-replanning (#161): the last computed plan, held across
   // the momentary undefined a fresh evidence query causes —
@@ -1442,6 +1449,7 @@ export default function SetDetailPane({ setId, onLoadToDeck }: SetDetailPaneProp
           </button>
         </span>
         <span className="set-header-actions">
+          <button className="btn" title="Edit and audition the four-deck arrangement. Play set here follows the original pins." onClick={() => openArrangement({ setId })}>Edit Set</button>
           <button
             className="btn btn-success"
             onClick={() => setAdjacencyPins(setId, autoFillable)}
@@ -1507,6 +1515,7 @@ export default function SetDetailPane({ setId, onLoadToDeck }: SetDetailPaneProp
       )}
 
       <div
+        hidden={!!mixPreview && ladderShown && !!plan?.entries.length && !!trackMap}
         ref={paneRef}
         className={moveIds ? 'set-move-mode' : undefined}
         data-tour="sets.entries"
@@ -1687,6 +1696,7 @@ export default function SetDetailPane({ setId, onLoadToDeck }: SetDetailPaneProp
                       label={routineRowLabel(cov, routineRows, (id) =>
                         trackMap?.get(id)?.title || `Track ${id}`
                       )}
+                      setId={setId} headTrackId={entry.trackId}
                       routineUuid={cov.uuid}
                       coversCount={cov.cast.length - 1}
                       onOpenSource={
@@ -1702,6 +1712,7 @@ export default function SetDetailPane({ setId, onLoadToDeck }: SetDetailPaneProp
                     />
                   ) : (
                     <AdjacencyRow
+                      setId={setId}
                       aTrackId={entry.trackId}
                       bTrackId={next.trackId}
                       index={i}
@@ -2013,6 +2024,7 @@ const WARNING_LABELS: Record<PlanWarning['kind'], string> = {
  * parameterized by the pair (aTrackId/bTrackId/index); object props come
  * from parent-memoized per-adjacency lists. */
 const AdjacencyRow = memo(function AdjacencyRow({
+  setId,
   aTrackId,
   bTrackId,
   index,
@@ -2032,6 +2044,7 @@ const AdjacencyRow = memo(function AdjacencyRow({
   onPinFreshTake,
   onSuggestInsert,
 }: {
+  setId: number;
   /** The ordered pair either side of this handover. */
   aTrackId: number;
   bTrackId: number;
@@ -2193,6 +2206,7 @@ const AdjacencyRow = memo(function AdjacencyRow({
         {/* Practice (sets 13): the mix-it-live verb — outgoing cued on A
             with a runway, incoming on B; press again to re-cue. Icon-only
             vinyl glyph, uncolored (22 follow-up). */}
+        <PracticeFlag setId={setId} a={aTrackId} b={bTrackId} />
         {onPractice && (
           <button
             className="set-chip-btn set-icon-btn"
@@ -2506,6 +2520,7 @@ function routineRowLabel(
  * like its sibling rows (issue 42): primitive props + identity-stable
  * callbacks. */
 const RoutinePinRow = memo(function RoutinePinRow({
+  setId, headTrackId,
   index,
   label,
   routineUuid,
@@ -2514,7 +2529,8 @@ const RoutinePinRow = memo(function RoutinePinRow({
   onOpenPicker,
   onOpenSource,
 }: {
-  /** This adjacency's index in the displayed order. */
+  setId: number;
+  headTrackId: number;
   index: number;
   label: string;
   routineUuid: string;
@@ -2553,7 +2569,7 @@ const RoutinePinRow = memo(function RoutinePinRow({
         data-routine-edit
         onClick={(e) => {
           e.stopPropagation();
-          requestRoutineEdit({ routineUuid });
+          requestMixEdit({ open: { kind: 'routine', uuid: routineUuid }, setContext: { setId, headTrackId } });
         }}
         title="Open this Routine in the Mix editor"
       >

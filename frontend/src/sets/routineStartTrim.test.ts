@@ -3,7 +3,7 @@ import { emptyEdits, parseEdits } from '../routines/routineDraft';
 import { RoutineDraftStore, editsForSave } from '../routines/routineDraftStore';
 import { buildPlannedRoutine, routineSlotStateAt, slotLanesAt, type RoutinePlanInput } from './routinePlan';
 import { planSet, planStateAt, type TempoPolicyInput } from './planner';
-import { clipContentSegments } from './OverviewLadder';
+import { clipContentSegments } from './clipContentSegments';
 
 function recording(): RoutinePlanInput {
   return {
@@ -27,6 +27,23 @@ function recording(): RoutinePlanInput {
 
 const ctx = { startEntryIndex: 0, mixStartSec: 0, targetBpm: 120,
   adoptedDeck: 'A' as const, busy: [], trackBpms: [120, 120, 120] };
+
+it('draws a routine head following the incoming seeks before the routine opens', () => {
+  const plan = planSet({
+    entries: [4, 1, 2, 3].map(trackId => ({ trackId, pin: trackId === 4 ? { kind: 'transition', uuid: 'in' } : null })),
+    tracks: Object.fromEntries([4, 1, 2, 3].map(id => [id, { durationSec: 300, bpm: 120, hotCue1Sec: null }])),
+    transitionsByUuid: { in: { startSec: 40, durationSec: 20, bInSec: 12, tempoMatch: false,
+      lanes: {}, jumps: [{ x: 0.25, deltaSec: -11 }, { x: 0.5, deltaSec: -11 }] } },
+    takesByUuid: {},
+    routines: [{ startEntryIndex: 1, routine: recording() }],
+  });
+  const segments = clipContentSegments(plan, () => 300)[1];
+  for (const time of [42, 48, 51, 65]) {
+    const seg = segments.find(s => time >= s.mixStart && time < s.mixEnd)!;
+    const drawn = seg.trackStart + (time - seg.mixStart) * (seg.trackEnd - seg.trackStart) / (seg.mixEnd - seg.mixStart);
+    expect(drawn).toBeCloseTo(planStateAt(plan, time).decks[plan.entries[1].deck].trackTime, 6);
+  }
+});
 
 describe('track-start trimming', () => {
   it.each<TempoPolicyInput>([{ policy: 'riding' }, { policy: 'fixed', setTempoBpm: 132 }])(

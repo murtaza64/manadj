@@ -1,3 +1,4 @@
+import { openArrangement } from '../arrangement/open';
 /**
  * Session timeline (sessions 04 + iteration, ADR 0033): the per-Session
  * lens. Deck lanes in the Performance view's physical order (C A B D),
@@ -1148,6 +1149,7 @@ export function SessionTimelineView({ session, focusS, focusSpanS, focusFlash, f
             ‹ Sessions
           </button>
         ) : null}
+        <button className="btn" onClick={() => openArrangement({ sessionUuid: session.uuid })}>Edit as Set</button>
         <span className="stl-title">
           {fmtWhen(session.started_at)}
           {model ? ` · ${fmtDur(model.end - model.start)} · ${headerTakeCount(allTakes ? takes : undefined, session.take_count)} takes` : ''}
