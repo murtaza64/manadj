@@ -82,6 +82,7 @@ export const PERSISTED_SETTING_KEYS: readonly string[] = [
 
 // Dynamic-key families (key = prefix + id), also preferences.
 export const PERSISTED_SETTING_PREFIXES: readonly string[] = [
+  'manadj-clip-note:', // one timestamped feedback entry per source and note
   'manadj-visualizer-params:', // per-preset visualizer param overrides
 ];
 

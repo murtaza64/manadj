@@ -158,6 +158,7 @@ interface OverviewLadderProps {
   follow: boolean;
   /** Ladder click: seek Set playback to a mix-time instant. */
   onSeek: (mixTimeSec: number) => void;
+  onSelectEntry?: (index: number, extend: boolean) => void;
   /** Live drag preview (sets 07): the plan is HYPOTHETICAL and each
    * affected adjacency's future is marked — will-restore (a Dormant pin
    * waits), auto-resolves (a library Transition exists), unresolved.
@@ -177,6 +178,7 @@ export const OverviewLadder = memo(function OverviewLadder({
   conducting,
   follow,
   onSeek,
+  onSelectEntry,
   previewFutures,
   editorClock,
 }: OverviewLadderProps) {
@@ -396,7 +398,15 @@ export const OverviewLadder = memo(function OverviewLadder({
 
   const onClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    onSeek(((e.clientX - rect.left) / rect.width) * total);
+    const time = ((e.clientX - rect.left) / rect.width) * total;
+    if (onSelectEntry && e.detail === 1) {
+      const y = e.clientY - rect.top;
+      const index = plan.entries.findIndex(entry =>
+        time >= entry.entryMixSec && time < entry.exitMixSec &&
+        y >= laneTop[entry.deck] && y < laneTop[entry.deck] + LANE_H);
+      if (index >= 0) return onSelectEntry(index, e.shiftKey);
+    }
+    onSeek(time);
   };
 
   return (

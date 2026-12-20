@@ -149,17 +149,24 @@ export class DraftWriter {
       },
     )
   }
+  async drain() {
+    this.flush()
+    while (this.active) await this.active
+    if (this.conflict || this.latest !== this.durable)
+      throw Error('Draft not synced. Check the database connection before switching editors.')
+  }
   async pause() {
     this.paused = true
     clearTimeout(this.timer)
     if (!this.conflict) this.cache()
     await this.active
   }
-  resume(checkpoint?: { revision: number; project: Project }) {
+  resume(checkpoint?: { revision: number; project: Project; previous?: Project }) {
     this.paused = false
     if (checkpoint) {
       this.clear()
       this.revision = checkpoint.revision
+      if (this.latest === checkpoint.previous) this.latest = checkpoint.project
       this.base = this.durable = checkpoint.project
       this.token = undefined
       this.conflict = false

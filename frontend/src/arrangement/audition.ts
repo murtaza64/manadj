@@ -9,14 +9,16 @@ import { offsetTrim, envelope, beatAt, clamp, endOf, extent, seconds, valueAt, t
 // decks against one audio clock, and stop on edits or underruns.
 export class Audition {
   private port: DeckAudioPort
-  constructor(port: DeckAudioPort) {
+  private surface: 'arrangement' | 'storyboard'
+  constructor(port: DeckAudioPort, surface: 'arrangement' | 'storyboard' = 'arrangement') {
+    this.surface = surface
     this.port = port
   }
   private cache = new Map<number, Promise<AudioBuffer>>()
   private cancel?: () => void
   stop() {
     this.silence()
-    if (isAudible('arrangement')) releaseAudible('arrangement')
+    if (isAudible(this.surface)) releaseAudible(this.surface)
   }
   silence() {
     this.cancel?.()
@@ -38,10 +40,10 @@ export class Audition {
     }
     return this.cache.get(id)!
   }
-  async start(p: Project, beat: number, tick: (beat: number) => void, state: (s: string) => void) {
+  async start(p: Project, beat: number, tick: (beat: number) => void, state: (s: string) => void, level?: (beat: number) => number) {
     this.stop()
     const { ctx, input } = this.port.ensureAudio()
-    claimAudible('arrangement')
+    claimAudible(this.surface)
     let done = false,
       frame = 0
     const master = ctx.createGain()
@@ -162,6 +164,7 @@ export class Audition {
         if (done) return
         const b = Math.max(beat, beatAt(p.tempo, ctx.currentTime - origin))
         schedule(b)
+        if (level) master.gain.setTargetAtTime(.45 * level(b), ctx.currentTime, .01)
         tick(b)
         if (b >= extent(p)) this.stop()
         else frame = requestAnimationFrame(loop)

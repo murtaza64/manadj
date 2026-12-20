@@ -12,6 +12,7 @@ export function parseClipSource(raw: string | null): ClipSource | null {
   if (!raw) return null;
   const [kind, uuid, span] = raw.split(':');
   if (!uuid) return null;
+  if (kind === 'set' && /^[1-9]\d*@(?:[1-9]\d*|live)$/.test(uuid) && !span) return {kind,uuid};
   if (kind === 'session') {
     const [a, b] = (span ?? '').split('-').map(Number);
     if (!(a >= 0) || !(b > a)) return null;
@@ -33,6 +34,11 @@ let pending: ClipSource | null = null;
  * mount (the mode mounts after the event fires), live half for a mounted
  * editor. */
 export function openClipEditor(source: ClipSource): void {
+  // Persist the requested source before switching modes, including a
+  // first mount where React may evaluate the initializer twice.
+  const url = new URL(window.location.href);
+  url.searchParams.set('clip', clipSourceString(source));
+  window.history.replaceState(null, '', url);
   pending = source;
   window.dispatchEvent(new CustomEvent<ClipSource>(OPEN_CLIP_EVENT, { detail: source }));
 }

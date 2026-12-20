@@ -9,6 +9,7 @@ import type { AutoVizOptions, VizImpact } from './clipMetric';
 import type { RoutineDeck } from '../sets/routinePlan';
 
 export type ClipSource =
+  | { kind: 'set'; uuid: string }
   | { kind: 'routine'; uuid: string }
   | { kind: 'transition'; uuid: string }
   | { kind: 'candidate'; uuid: string }

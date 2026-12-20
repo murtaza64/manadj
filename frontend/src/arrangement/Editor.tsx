@@ -1,3 +1,5 @@
+import { linkedBoard, rememberTime, sharedTime, setSource } from './linkedBoard'
+import { openClipEditor } from '../export/clipEvents'
 import { DraftWriter } from './DraftWriter'
 import { useMeters } from './useMeters'
 import { clipGrid, setLadder } from './meter'
@@ -128,7 +130,9 @@ export function Editor({
 
   const [undo, setUndo] = useState<Project[]>([]),
     [redo, setRedo] = useState<Project[]>([])
-  const [ids, select] = useState([p.clips[0].id])
+  const [resumeTime] = useState(() => 'setId' in target ? sharedTime(target.setId) : undefined)
+  const initialBeat = resumeTime == null ? p.clips[0].start : clamp(beatAt(p.tempo,resumeTime),0,extent(p))
+  const [ids, select] = useState(() => [p.clips.filter(c=>c.start<=initialBeat).at(-1)?.id ?? p.clips[0].id])
   const [blockId, choose] = useState(''),
     [expanded, expand] = useState<string[]>([])
   const [control, mode] = useState<'pan' | 'jump' | 'move'>('move')
@@ -145,14 +149,15 @@ export function Editor({
     [menu, show] = useState(false)
   const { data: sessions } = useQuery({ queryKey: ['sessions'], queryFn: api.sessions.list, enabled: menu })
   const { data: sets } = useQuery({ queryKey: ['sets'], queryFn: api.sets.list, enabled: menu })
-  const [scroll, pan] = useState(() => Math.max(0, p.clips.find((c) => c.id === ids[0])!.start - 230))
+  const [scroll, pan] = useState(() => Math.max(0, initialBeat - 100))
   const [span, scale] = useState(320),
-    [head, seek] = useState(() => p.clips.find((c) => c.id === ids[0])!.start)
+    [head, seek] = useState(initialBeat)
   const [following, setFollowing] = useState(true)
   const ladder = useMemo(() => projectLadder(p), [p])
   const mixTime = useRef(0)
   useLayoutEffect(() => {
     mixTime.current = seconds(p.tempo, head)
+    if ('setId' in target) rememberTime(target.setId, mixTime.current)
   }, [p.tempo, head])
   const detail = useRef({ left: 0, center: 0, right: 0 })
   const editorClock = useMemo(
@@ -185,6 +190,11 @@ export function Editor({
       if (resume) void bus.start(p, beat, follow, status)
     }
   })
+  const selectEntry = useRef<(i: number, extend: boolean) => void>(() => {})
+  useLayoutEffect(() => {
+    selectEntry.current = (i, extend) => pick(p.clips[i], extend)
+  })
+  const onSelectEntry = useMemo(() => (i: number, extend: boolean) => selectEntry.current(i, extend), [])
   const onLadderSeek = useMemo(() => (t: number) => seekLadder.current(t), [])
   const [width, setWidth] = useState(900)
   const main = useRef<HTMLDivElement>(null),
@@ -260,9 +270,13 @@ export function Editor({
     saveStatus(true)
     try {
       await writer.pause()
-      const result = await saveArrangement(target, base.revision, p, title.trim(), writer.token)
-      mark({ project: p, revision: result.revision })
-      writer.resume({ project: p, revision: result.revision })
+      const document = 'setId' in target && (base.revision || p.storyboard)
+        ? {...p,storyboard:linkedBoard(target.setId,base.revision,base.project,p,base.revision+1)}
+        : p
+      const result = await saveArrangement(target, base.revision, document, title.trim(), writer.token)
+      if (document !== p) set(current => current === p ? document : current)
+      mark({ project: document, revision: result.revision })
+      writer.resume({ project: document, revision: result.revision, previous: p })
       if (creating) {
         void client.invalidateQueries({ queryKey: ['sets'] })
         nav.onOpen({ setId: result.set_id })
@@ -457,6 +471,16 @@ export function Editor({
   }
   const quant = (n: number, ev: PointerEvent) => (snap && !ev.shiftKey ? Math.round(n / snap) * snap : n)
   const delta = (e: PE, ev: PointerEvent) => quant((ev.clientX - e.clientX) / px, ev)
+  async function openBoard(id:number) {
+    bus.stop()
+    saveStatus(true)
+    try {
+      await writer.drain()
+      rememberTime(id, seconds(p.tempo,head))
+      openClipEditor(setSource(id,'live'))
+    } catch(e) { report((e as Error).message) }
+    finally { saveStatus(false) }
+  }
   function pick(c: Clip, range = false, focus = false) {
     choose('')
     if (range) {
@@ -553,6 +577,11 @@ export function Editor({
         <small>{failure || stamp}</small>
         {'setId' in target && base.revision > 0 && p.clips.some((c) => !c.eqLow || !c.eqMid || !c.eqHigh) && (
           <RecoverEq id={target.setId} project={p} disabled={pending} apply={change} />
+        )}
+        {'setId' in target && base.revision > 0 && (
+          <button className="btn btn-mini" disabled={pending}
+            title="Edit the storyboard with the current Set draft"
+            onClick={() => void openBoard(target.setId)}>Storyboard</button>
         )}
         {base.revision > 0 && (
           <select
@@ -915,11 +944,12 @@ export function Editor({
                           key={c.id}
                           className="mix-clip"
                           data-clip={c.id}
+                          data-selected={ids.includes(c.id) || undefined}
                           style={{ ...bars(l, z), ...tint(colors.fader) }}
                           title={c.name + ' · ' + c.artist}
                           onPointerDown={(e) => clipDown(e, c)}
-                          onDoubleClick={(e) => {
-                            if (control === 'move') placeJump(e, c)
+                          onDoubleClick={() => {
+                            if (control === 'move') pick(c, false, true)
                           }}
                         >
                           <Wave
@@ -1158,7 +1188,8 @@ export function Editor({
                     change(next)
                     pick(a)
                   }}
-                  onClick={(e) => pick(c, e.shiftKey, true)}
+                  onClick={(e) => pick(c, e.shiftKey)}
+                  onDoubleClick={() => pick(c, false, true)}
                   title={c.name + ' · ' + c.artist + ' · ' + coord(c.bpm) + ' BPM'}
                 >
                   <span>{i + 1}</span>
@@ -1280,7 +1311,7 @@ export function Editor({
             ⚠ {danger.size} tight loads
           </button>
         )}
-        <small>Shift-click range · Alt inverts ripple · ⌘ scroll to zoom</small>
+        <small>Click to select · Double-click to seek · Shift-click range</small>
       </section>
       <OverviewLadder
         setId={'setId' in target ? target.setId : -1}
@@ -1291,6 +1322,7 @@ export function Editor({
         follow={following}
         editorClock={editorClock}
         onSeek={onLadderSeek}
+        onSelectEntry={onSelectEntry}
       />
       <footer>
         {playing && playing !== 'Playing' && playing !== 'Loading'

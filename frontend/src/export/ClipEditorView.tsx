@@ -1,3 +1,18 @@
+import { ScenePreview, Thumbnail } from './scenePreviews';
+import { isLive, rememberTime, setSource as setBoardSource, sharedTime } from '../arrangement/linkedBoard'
+import { openArrangement } from '../arrangement/open'
+import { loadLiveSet, type LiveSet } from './liveSet'
+import type { ClipNote } from './feedbackModel'
+import { ClipFeedback } from './ClipFeedback';
+import { feedbackPoint, readNotes } from './feedbackModel';
+import { ClipClock } from './clipClock';
+import { useSyncExternalStore } from 'react';
+import { registerSurface, unregisterSurface } from '../playback/audibleSurface'
+import { Audition } from '../arrangement/audition'
+import { beatAt, seconds } from '../arrangement/model'
+import { useMixer } from '../hooks/useMixer'
+import { storyboardMeters } from './setStoryboard'
+import { buildClipMetric } from './clipMetric'
 /**
  * CLIP mode (#377 r3): the clip editor as an app mode (?view=clip&clip=
  * <kind>:<uuid>[:<start>-<end>][&autostart=1]).
@@ -28,8 +43,8 @@ import {
 } from './routineVideoExport';
 import { drawRoutineFrame, sceneDecks } from './routineVideoScene';
 import {
-  DEFAULT_HOLD_SEC, DEFAULT_LOOK, defaultPlacement, fadeGainAt, HELD_TRANSITIONS, loadClipSpec, lookAfterCue,
-  clipSpecFile, overlayAt, parseClipSpecFile, programmeFrame, sourceKey, transitionBadge, programmePresetIds, rememberHandle, saveClipSpec,
+  DEFAULT_HOLD_SEC, DEFAULT_LOOK, defaultPlacement, fadeGainAt, HELD_TRANSITIONS, loadClipSpec,
+  clipSpecFile, parseClipSpecFile, programmeFrame, sourceKey, transitionBadge, programmePresetIds, rememberHandle, saveClipSpec,
   type ClipLook, type ClipSource, type ClipSpec, type CueTransition, type CueTransitionKind, type TransitionVfx,
   type VizCue,
 } from './clipSpec';
@@ -113,8 +128,21 @@ const VFX: { id: TransitionVfx; label: string }[] = [
 type Tab = 'storyboard' | 'scene' | 'look' | 'output';
 
 
+function TransportClock({clock, start, duration}: {clock: ClipClock; start: number; duration: number}) {
+  const stamp = useSyncExternalStore(clock.subscribe, () => fmt(clock.read() - start, true));
+  return <span className="ce-clock">{stamp} <span className="ce-muted">/ {fmt(duration, true)}</span></span>;
+}
+
 export default function ClipEditorView() {
   const viewActive = useViewActive();
+  const mixer = useMixer()
+  const [setPlayer] = useState(()=>new Audition(mixer.arrangementPort(), 'storyboard'))
+  const [liveSet, link] = useState<LiveSet | null>(null);
+  const [boardNotes, setBoardNotes] = useState<ClipNote[]>([]);
+  const [draftStatus, setDraftStatus] = useState('');
+  const streamingSet = useRef(false)
+  const paintRef = useRef<(t:number)=>void>(()=>{})
+
   const params = useMemo(() => new URLSearchParams(window.location.search), []);
   const [source, setSource] = useState<ClipSource | null>(() => takePendingClipSource() ?? parseClipSource(params.get('clip')));
   const [spec, setSpec] = useState<ClipSpec | null>(() => (source ? loadClipSpec(source) : null));
@@ -144,22 +172,27 @@ export default function ClipEditorView() {
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [result, setResult] = useState<RoutineVideoExportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [previewT, setPreviewT] = useState(0);
+  const [clock] = useState(() => new ClipClock());
+  const [previewT, setPausedT] = useState(0);
+  const setPreviewT = useCallback((t: number) => {
+    clock.set(t);
+    setPausedT(t);
+  }, [clock]);
   const [playing, setPlaying] = useState(false);
   const [tab, setTab] = useState<Tab>('storyboard');
   const [selectedCue, setSelectedCue] = useState<number | null>(null);
-  const [thumbs, setThumbs] = useState<Map<string, string>>(new Map());
+  const capturePlaying = useRef<(s:number, canvas:HTMLCanvasElement)=>void>(()=>{});
   const [auto, setAuto] = useState<AutoVizOptions>(DEFAULT_AUTO_VIZ);
   const previewRef = useRef<HTMLCanvasElement>(null);
   const stateRef = useRef({ progress, result, error, ready: false });
   const renderDone = !!rendered && !!loaded && readyUntil >= loaded.routine.mixEndSec - 0.01;
   useEffect(() => { stateRef.current = { progress, result, error, ready: renderDone }; }, [progress, result, error, renderDone]);
   const audioRef = useRef<{ ctx: AudioContext; src: AudioBufferSourceNode; gain: GainNode; startedAt: number; offset: number } | null>(null);
-  const programmeRef = useRef<{ key: string; programme: BackgroundProgramme } | null>(null);
+  const programmeRef = useRef<{ key: string; programme: BackgroundProgramme; lastFrame?: number } | null>(null);
 
   // ── External opens (Mix editor ⇥ clip) ──
   useEffect(() => {
-    const open = (e: Event) => { takePendingClipSource(); setSource((e as CustomEvent<ClipSource>).detail); };
+    const open = (e: Event) => { takePendingClipSource(); setPickerOpen(false); setSource((e as CustomEvent<ClipSource>).detail); };
     window.addEventListener(OPEN_CLIP_EVENT, open);
     return () => window.removeEventListener(OPEN_CLIP_EVENT, open);
   }, []);
@@ -167,6 +200,7 @@ export default function ClipEditorView() {
   // ── Source inventory: the Mix editor's picker, same queries ──
   const toast = useToast();
   const openStoryboard = (next: ClipSpec) => {
+    setPickerOpen(false);
     saveClipSpec(next);
     setSelectedCue(null);
     setTab('storyboard');
@@ -219,8 +253,13 @@ export default function ClipEditorView() {
 
   // ── Source load + one full render ──
   useEffect(() => {
-    if (!source) return;
-    const s = loadClipSpec(source);
+    if (!source || (isLive(source) && !viewActive)) return;
+    stopAudio();
+    setProgress(null);
+    let s = loadClipSpec(source);
+    link(null);
+    setDraftStatus('');
+    setBoardNotes([]);
     setSpec(s);
     setLoaded(null);
     setRendered(null);
@@ -228,17 +267,37 @@ export default function ClipEditorView() {
     setResult(null);
     setLoadError(null);
     setSelectedCue(null);
-    setThumbs(new Map());
     programmeRef.current?.programme.dispose();
     programmeRef.current = null;
     let cancelled = false;
     (async () => {
       try {
-        const l = await loadClip(s);
+        const id = source.kind === 'set' ? Number(source.uuid.split('@')[0]) : 0;
+        const live = isLive(source) ? await loadLiveSet(id, setDraftStatus) : null;
         if (cancelled) return;
+        if (live) s = live.board.spec;
+        const l = await loadClip(s, live?.project);
+        if (cancelled) return;
+        const snapshot = l.arrangement?.storyboard;
+        if (live) {
+          link(live);
+          setBoardNotes(live.board.notes);
+        } else if (snapshot) {
+          s = {...snapshot.spec, source};
+          setBoardNotes(snapshot.notes);
+        }
+        setSpec(s);
         setLoaded(l);
-        setPreviewT(clipRange(s, l.routine).startSec);
+        const bounds = clipRange(s, l.routine);
+        const position = live ? sharedTime(id) : undefined;
+        setPreviewT(Math.max(bounds.startSec, Math.min(bounds.endSec, position ?? bounds.startSec)));
         const full = { startSec: l.routine.mixStartSec, endSec: l.routine.mixEndSec };
+        if(l.arrangement){
+          l.scene.meters=storyboardMeters(l.scene)
+          l.scene.metric=buildClipMetric(l.routine,l.trackMetrics,full,l.scene.meters)
+          setReadyUntil(full.endSec)
+          return
+        }
         const r = await renderClipAudio(l, full, (p) => { if (!cancelled) setProgress(p); }, (partial, ready) => {
           if (cancelled) return;
           setRendered(partial);
@@ -257,9 +316,24 @@ export default function ClipEditorView() {
     url.searchParams.set('clip', clipSourceString(source));
     window.history.replaceState(null, '', url);
     return () => { cancelled = true; };
-  }, [source]);
+  }, [source, isLive(source) && viewActive]);
 
-  useEffect(() => { if (spec) saveClipSpec(spec); }, [spec]);
+  useEffect(() => {
+    if (liveSet && spec && isLive(spec.source) && spec.source.uuid === liveSet.board.spec.source.uuid)
+      liveSet.edit(spec, boardNotes);
+    else if (spec && !isLive(spec.source)) saveClipSpec(spec);
+  }, [spec, liveSet, boardNotes]);
+  useEffect(() => {
+    if (!liveSet) return;
+    const flush = () => liveSet.writer.flush();
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('online', flush);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('online', flush);
+      flush();
+    };
+  }, [liveSet]);
   // Genepool presets load lazily: fetch any the programme references, then repaint.
   const [presetEpoch, setPresetEpoch] = useState(0);
   useEffect(() => {
@@ -277,12 +351,23 @@ export default function ClipEditorView() {
 
   const range = loaded && spec ? clipRange(spec, loaded.routine) : null;
   const full = loaded ? { startSec: loaded.routine.mixStartSec, endSec: loaded.routine.mixEndSec } : null;
+  const notePrefix = spec ? 'manadj-clip-note:' + encodeURIComponent(sourceKey(spec.source)) + ':' : '';
+  const [noteVersion, refreshNotes] = useState(0);
+  const cachedNotes = useMemo(() => {
+    void noteVersion;
+    return notePrefix ? readNotes(notePrefix) : [];
+  }, [notePrefix, noteVersion]);
+  const notes = useMemo(() => {
+    if (liveSet) return boardNotes;
+    if (!loaded?.arrangement?.storyboard) return cachedNotes;
+    return [...boardNotes,...cachedNotes.filter(n=>!boardNotes.some(b=>b.id===n.id))]
+      .sort((a,b)=>a.start.time-b.start.time);
+  }, [liveSet,boardNotes,cachedNotes,loaded]);
   const clipDur = range ? range.endSec - range.startSec : 0;
   const sortedCues = useMemo(() => (spec ? [...spec.viz.cues].sort((a, b) => a.atSec - b.atSec) : []), [spec]);
 
   // ── Preview painter ──
-  const thumbsRef = useRef(thumbs);
-  useEffect(() => { thumbsRef.current = thumbs; }, [thumbs]);
+  const [resolution, setResolution] = useState<270 | 360 | 540>(360);
   const paint = useCallback((t: number) => {
     const canvas = previewRef.current;
     if (!canvas || !loaded || !spec) return;
@@ -292,49 +377,66 @@ export default function ClipEditorView() {
     loaded.scene.look = spec.look;
     loaded.scene.range = r;
     let background: { canvas: HTMLCanvasElement; alpha: number }[] | undefined;
-    if (rendered) {
-      const key = `${r.startSec}:${rendered.startSec}:${spec.width > spec.height}`;
+    const feed=rendered??(loaded.arrangement&&loaded.scene.meters?{meters:loaded.scene.meters,startSec:0}:null)
+    if (feed) {
+      const key = `${r.startSec}:${feed.startSec}:${spec.width > spec.height}:${resolution}`;
       if (!programmeRef.current || programmeRef.current.key !== key) {
         programmeRef.current?.programme.dispose();
-        programmeRef.current = { key, programme: new BackgroundProgramme(rendered.meters, loaded.routine, r, loaded.scene.metric, rendered.startSec, spec.width > spec.height) };
+        programmeRef.current = { key, programme: new BackgroundProgramme(feed.meters, loaded.routine, r, loaded.scene.metric, feed.startSec, spec.width > spec.height, resolution) };
       }
-      background = programmeRef.current.programme.at(spec, t, 1 / 30);
-      // Thumbnail the running preset the first time it is seen.
-      const s = t - r.startSec;
-      const cur = [...sortedCues].reverse().find((c) => c.atSec <= s);
-      const top = background[background.length - 1];
-      if (cur && top && top.alpha >= 0.99 && !thumbsRef.current.has(cur.presetId) && !overlayAt(spec, s)) {
-        const th = document.createElement('canvas');
-        th.width = 54;
-        th.height = 96;
-        th.getContext('2d')?.drawImage(top.canvas, 0, 0, 54, 96);
-        const url = th.toDataURL('image/jpeg', 0.7);
-        thumbsRef.current = new Map(thumbsRef.current).set(cur.presetId, url);
-        setThumbs(thumbsRef.current);
-      }
+      const previous = programmeRef.current.lastFrame;
+      const elapsed = previous === undefined ? 0 : t - previous;
+      programmeRef.current.lastFrame = t;
+      background = programmeRef.current.programme.at(spec, t, playing && elapsed > 0 && elapsed < 0.2 ? elapsed : 1 / 30);
     }
     const pf = programmeFrame(spec, t - r.startSec, r.endSec - r.startSec);
     loaded.scene.look = pf.look;
     drawRoutineFrame(ctx, loaded.scene, t, canvas.width, canvas.height, {
       background, fade: pf.fade, impact: pf.impact, overlay: pf.overlay, cues: spec.viz.cues,
     });
+    if (playing) capturePlaying.current(t - r.startSec, canvas);
     void presetEpoch;
-  }, [loaded, spec, rendered, sortedCues, presetEpoch]);
+  }, [loaded, spec, rendered, sortedCues, presetEpoch, resolution, playing]);
 
   useEffect(() => { if (!playing) paint(previewT); }, [paint, previewT, playing]);
 
+  useEffect(()=>{paintRef.current=paint},[paint])
   // ── Preview transport ──
   const stopAudio = useCallback(() => {
+    if(streamingSet.current) setPlayer.stop()
+    streamingSet.current=false
     const a = audioRef.current;
     if (a) {
       try { a.src.stop(); } catch { /* already stopped */ }
       void a.ctx.close();
       audioRef.current = null;
     }
+    setPausedT(clock.read());
     setPlaying(false);
-  }, []);
+  }, [setPlayer, clock]);
   const play = useCallback(() => {
-    if (!rendered || !range) return;
+    if (!range) return;
+    const p=loaded?.arrangement
+    if(p){
+      stopAudio()
+      const from=previewT>=range.endSec-.05?range.startSec:previewT
+      setPlaying(true)
+      streamingSet.current=true
+      void setPlayer.start(p,beatAt(p.tempo,from),b=>{
+        const t=seconds(p.tempo,b)
+        if(t>=range.endSec){stopAudio();setPreviewT(range.endSec);return}
+        clock.set(t)
+        paintRef.current(t)
+      },msg=>{
+        if(msg==='Playing'||msg==='Loading')return
+        streamingSet.current=false
+        setPausedT(clock.read())
+        setPlaying(false)
+        if(msg)toast(msg)
+      }, b => spec ? fadeGainAt(spec, seconds(p.tempo,b)-range.startSec,range.endSec-range.startSec) : 1)
+      return
+    }
+    if (!rendered) return;
     stopAudio();
     const ctx = new AudioContext();
     const src = ctx.createBufferSource();
@@ -347,7 +449,7 @@ export default function ClipEditorView() {
     src.onended = () => { if (audioRef.current?.src === src) stopAudio(); };
     audioRef.current = { ctx, src, gain, startedAt: ctx.currentTime, offset };
     setPlaying(true);
-  }, [rendered, range, previewT, stopAudio]);
+  }, [loaded, spec, setPlayer, toast, rendered, range, previewT, stopAudio]);
   useEffect(() => {
     if (!playing || !spec || !range || !rendered) return;
     let raf = 0;
@@ -358,15 +460,35 @@ export default function ClipEditorView() {
       const stopAt = Math.min(range.endSec, readyUntil);
       if (t >= stopAt) { stopAudio(); setPreviewT(stopAt); return; }
       a.gain.gain.value = fadeGainAt(spec, t - range.startSec, range.endSec - range.startSec);
-      setPreviewT(t);
+      clock.set(t);
       paint(t);
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [playing, spec, range, rendered, readyUntil, paint, stopAudio]);
+  const setToggle = useRef<()=>void>(()=>{})
+  useEffect(()=>{setToggle.current=()=>streamingSet.current?stopAudio():play()},[play,stopAudio])
+  useEffect(()=>{
+    registerSurface('storyboard',{transport:{togglePlay:()=>setToggle.current()},silence:()=>setPlayer.silence()})
+    return ()=>unregisterSurface('storyboard')
+  },[setPlayer])
   useEffect(() => () => stopAudio(), [stopAudio]);
-  useEffect(() => { if (!viewActive) stopAudio(); }, [viewActive, stopAudio]);
+  useEffect(() => {
+    if (!viewActive) {
+      if(liveSet && source?.kind==='set') rememberTime(Number(source.uuid.split('@')[0]),clock.read());
+      stopAudio();
+      liveSet?.writer.flush();
+    }
+  }, [viewActive, stopAudio, liveSet]);
+  async function backToMix(id:number) {
+    stopAudio();
+    try {
+      if(liveSet) await liveSet.writer.drain();
+      rememberTime(id,clock.read());
+      openArrangement({setId:id});
+    } catch(e) { toast((e as Error).message); }
+  }
 
   // ── Export ──
   const run = useCallback(async () => {
@@ -454,10 +576,44 @@ export default function ClipEditorView() {
 
   // ── Scenes: a cue is a scene — its preset, its look changes and how it arrives ──
   /** The scene in force at the preview playhead. */
-  const sceneAtPlayhead = range ? Math.max(0, sortedCues.reduce((k, c, i) => (c.atSec <= previewT - range.startSec + 1e-3 ? i : k), 0)) : 0;
+  const currentScene = () => {
+    const t = clock.read() - (range?.startSec ?? 0) + .001;
+    let lo = 0, hi = sortedCues.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (sortedCues[mid].atSec <= t) lo = mid + 1;
+      else hi = mid;
+    }
+    return Math.max(0, lo - 1);
+  };
+
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    list.querySelector('.ce-scene-now')?.classList.remove('ce-scene-now');
+    const cards = list.querySelectorAll('.ce-scene');
+    let last = -1;
+    const highlight = () => {
+      const next = currentScene();
+      if (last === next) return;
+      cards[last]?.classList.remove('ce-scene-now');
+      cards[next]?.classList.add('ce-scene-now');
+      last = next;
+    };
+    highlight();
+    return clock.subscribe(highlight);
+  }, [clock, sortedCues, range?.startSec, tab, loaded, selectedCue]);
   const sceneIdx = selectedCue !== null && sortedCues[selectedCue] ? selectedCue : null;
   const sceneCue = sceneIdx !== null ? sortedCues[sceneIdx] : null;
-  const sceneLook: ClipLook = spec && sceneIdx !== null ? lookAfterCue(spec, sceneIdx) : look;
+  const looks = useMemo(() => {
+    let previous = spec?.look ?? DEFAULT_LOOK;
+    return sortedCues.map(c => {
+      if (c.look) previous = { ...previous, ...c.look };
+      return previous;
+    });
+  }, [sortedCues, spec?.look]);
+  const sceneLook = sceneIdx !== null ? looks[sceneIdx] : look;
   /** Preview just past a cue's switch (its fade / held segment). */
   const previewAfterCue = (cue: VizCue) => {
     if (!range || !spec) return;
@@ -467,7 +623,7 @@ export default function ClipEditorView() {
     const at = range.startSec + cue.atSec + Math.max(fade, hold) + 0.1;
     const next = sortedCues.find((c) => c.atSec > cue.atSec);
     const end = next ? range.startSec + next.atSec - 0.05 : range.endSec;
-    if (previewT < at || previewT > end) { stopAudio(); setPreviewT(Math.min(at, end)); }
+    if (clock.read() < at || clock.read() > end) { stopAudio(); setPreviewT(Math.min(at, end)); }
   };
   const openScene = (i: number) => {
     setSelectedCue(i);
@@ -490,7 +646,7 @@ export default function ClipEditorView() {
   const lookSummary = (i: number): string[] => {
     const raw = sortedCues[i]?.look;
     if (!raw || !spec) return [];
-    const before = i > 0 ? lookAfterCue(spec, i - 1) : spec.look;
+    const before = i > 0 ? looks[i - 1] : spec.look;
     const l: Partial<ClipLook> = {};
     for (const [k, v] of Object.entries(raw) as [keyof ClipLook, unknown][]) if (before[k] !== v) (l as Record<string, unknown>)[k] = v;
     const out: string[] = [];
@@ -518,58 +674,140 @@ export default function ClipEditorView() {
     previewAfterCue(cue);
   };
   /** Scene thumbnails: a small frame of each scene as it looks once landed. */
-  const sceneThumbKey = (i: number): string => {
-    const c = sortedCues[i];
-    return c && spec ? `${c.atSec}|${c.presetId}|${JSON.stringify(lookAfterCue(spec, i))}|${JSON.stringify(c.params ?? null)}` : '';
-  };
-  const [sceneThumbs, setSceneThumbs] = useState<Map<string, string>>(new Map());
-  const thumbJobs = sortedCues.map((c, i) => {
-    const next = sortedCues.slice(i + 1).find((n) => n.atSec > c.atSec + 0.5);
+  const thumbJobs = useMemo(() => sortedCues.map((c, i) => {
+    const next = sortedCues[i + 1];
     const tr = c.transition;
     const settle = !tr || tr.kind === 'crossfade' ? (tr?.durationSec ?? spec?.viz.crossfadeSec ?? 2) : tr && HELD_TRANSITIONS.includes(tr.kind) && (tr.placement ?? defaultPlacement(tr.kind)) === 'after' ? (tr.durationSec ?? DEFAULT_HOLD_SEC) : 0;
     const end = next ? next.atSec : clipDur;
-    return { key: sceneThumbKey(i), at: Math.min(c.atSec + settle + 1.5, (c.atSec + end) / 2) };
-  });
-  const thumbSig = thumbJobs.map((j) => j.key).join('\n');
-  const thumbJobsRef = useRef(thumbJobs);
-  useEffect(() => { thumbJobsRef.current = thumbJobs; });
+    return { preview: new ScenePreview(), at: Math.min(c.atSec + settle + 1.5, (c.atSec + end) / 2) };
+  }), [sortedCues, clipDur, spec, loaded, presetEpoch]);
   useEffect(() => {
-    if (!renderDone || !spec || !loaded || !rendered || !range) return;
+    const copy = document.createElement('canvas');
+    let last = -1;
+    capturePlaying.current = (s, frame) => {
+      const i = currentScene();
+      const job = thumbJobs[i];
+      if (!job || i === last || job.preview.read() || s < job.at) return;
+      last = i;
+      copy.width = frame.width > frame.height ? 192 : 108;
+      copy.height = frame.width > frame.height ? 108 : 192;
+      copy.getContext('2d')?.drawImage(frame, 0, 0, copy.width, copy.height);
+      job.preview.capture(copy);
+    };
+  }, [thumbJobs, clock, range?.startSec]);
+  // Queue only cards within one screen of the visible set list. A long
+  // storyboard otherwise compiles dozens of offscreen GPU presets on pause.
+  const [nearby, setNearby] = useState<number[]>([]);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!loaded?.arrangement || !list || tab !== 'storyboard') return;
+    const cards = Array.from(list.querySelectorAll('.ce-scene'));
+    const visible = new Set<number>();
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        const i = cards.indexOf(entry.target);
+        if (entry.isIntersecting) visible.add(i);
+        else visible.delete(i);
+      }
+      setNearby([...visible].sort((a, b) => a - b));
+    }, { root: list, rootMargin: '320px 0px' });
+    cards.forEach(card => observer.observe(card));
+    return () => observer.disconnect();
+  }, [tab, loaded, sortedCues]);
+  const queued = useMemo(() => {
+    if (!loaded?.arrangement) return thumbJobs;
+    if (tab === 'scene' && sceneIdx !== null) return [thumbJobs[sceneIdx]];
+    return tab === 'storyboard' ? nearby.map(i => thumbJobs[i]).filter(Boolean) : [];
+  }, [loaded, tab, sceneIdx, nearby, thumbJobs]);
+  useEffect(() => {
+    const feed = rendered ?? (loaded?.arrangement && loaded.scene.meters ? {meters: loaded.scene.meters, startSec: 0} : null);
+    if ((!renderDone && !loaded?.arrangement) || !spec || !loaded || !feed || !range || playing || !viewActive || !queued.some(job => !job.preview.read())) return;
     let live = true;
     const timer = setTimeout(() => {
       void (async () => {
         const r = range;
         const wide = spec.width > spec.height;
-        const programme = new BackgroundProgramme(rendered.meters, loaded.routine, r, loaded.scene.metric, rendered.startSec, wide);
+        const programme = new BackgroundProgramme(feed.meters, loaded.routine, r, loaded.scene.metric, feed.startSec, wide, 108);
         const canvas = document.createElement('canvas');
         canvas.width = wide ? 192 : 108;
         canvas.height = wide ? 108 : 192;
         const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const out = new Map(sceneThumbs);
-        let changed = false;
-        for (const job of thumbJobsRef.current) {
-          if (!live) return;
-          if (out.has(job.key)) continue;
-          const t = r.startSec + job.at;
-          // Two frames back: the feed's ballistics settle a little.
-          programme.at(spec, t - 1 / 15, 1 / 30);
-          const background = programme.at(spec, t, 1 / 30);
-          const pf = programmeFrame(spec, job.at, r.endSec - r.startSec);
-          loaded.scene.look = pf.look;
-          loaded.scene.range = r;
-          drawRoutineFrame(ctx, loaded.scene, t, canvas.width, canvas.height, { background, fade: 1, impact: null, overlay: pf.overlay, cues: spec.viz.cues });
-          out.set(job.key, canvas.toDataURL('image/jpeg', 0.7));
-          changed = true;
-          await new Promise((res) => setTimeout(res, 0));
-        }
-        programme.dispose();
-        if (live && changed) setSceneThumbs(out);
+        if (!ctx) { programme.dispose(); return; }
+        const scene = {...loaded.scene, range: r, meterState: undefined, stripState: undefined, deckSpec: undefined};
+        try {
+          for (const job of queued) {
+            if (!live) break;
+            if (job.preview.read()) continue;
+            const t = r.startSec + job.at;
+            // Two frames back: the feed's ballistics settle a little.
+            programme.at(spec, t - 1 / 15, 1 / 30);
+            const background = programme.at(spec, t, 1 / 30);
+            const pf = programmeFrame(spec, job.at, r.endSec - r.startSec);
+            scene.look = pf.look;
+            drawRoutineFrame(ctx, scene, t, canvas.width, canvas.height, {
+              background, fade: pf.fade, impact: pf.impact, overlay: pf.overlay, cues: spec.viz.cues,
+            });
+            job.preview.capture(canvas);
+            await new Promise((res) => setTimeout(res, 0));
+          }
+        } finally { programme.dispose(); }
       })();
-    }, 700);
+    }, 320);
     return () => { live = false; clearTimeout(timer); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thumbSig, renderDone, presetEpoch]);
+  }, [queued, renderDone, rendered, spec, loaded, playing, viewActive]);
+
+  // A long set can have hundreds of scene cards. Transport changes and
+  // feedback should leave the inspector alone. Scene actions read the live clock.
+  const sceneCards = useMemo(() => {
+    if (tab !== 'storyboard') return null;
+    const cards = sortedCues.map((cue, i) => {
+      const pulse = i > 0 && sortedCues[i - 1].presetId === cue.presetId && !cue.look && !cue.transition;
+      const end = sortedCues.slice(i + 1).find((c) => c.presetId !== cue.presetId || c.look)?.atSec ?? clipDur;
+      return (
+        <div key={`${i}-${cue.atSec}`} data-scene-index={i}
+          className={`ce-scene${selectedCue === i ? ' ce-scene-selected' : ''}${pulse ? ' ce-scene-pulse' : ''}`}
+          onClick={() => openScene(i)}>
+          <Thumbnail preview={thumbJobs[i].preview} />
+          <div className="ce-scene-main">
+            <div className="ce-scene-line">
+              <span className="ce-cue-time">{fmt(cue.atSec, true)}</span>
+              <span className="ce-cue-preset">{pulse ? <span className="ce-muted">pulse · {cue.impact ?? 'none'}</span> : presetName(cue.presetId)}</span>
+              {!pulse && <span className="ce-muted">{Math.max(0, end - cue.atSec).toFixed(0)}s</span>}
+            </div>
+            <div className="ce-scene-line">
+              {transitionBadge(cue.transition) && <span className="ce-badge ce-badge-tr">{transitionBadge(cue.transition)}</span>}
+              {cue.impact && cue.impact !== 'none' && !pulse && <span className="ce-muted">{cue.impact}</span>}
+              {lookSummary(i).map((t) => <span key={t} className="ce-badge ce-badge-look">{t}</span>)}
+            </div>
+          </div>
+          {i > 0 && <button className="btn btn-mini" title="Remove scene" onClick={(e) => { e.stopPropagation(); setCues(sortedCues.filter((_, k) => k !== i)); setSelectedCue(null); }}>×</button>}
+        </div>
+      );
+    });
+    if (!range || !loaded) return cards;
+    const entries = loaded.routine.slots.flatMap((slot, i) => {
+      const t = slot.entryMixSec;
+      if (t < range.startSec || t >= range.endSec) return [];
+      const track = loaded.scene.tracks.get(slot.trackId);
+      const name = track?.title || 'Track ' + (i + 1);
+      return [{at: t - range.startSec, row: (
+        <button key={'entry-' + i} type="button" className="ce-entry"
+          style={{color: slot.deck ? DECK_COLORS[slot.deck] : undefined}}
+          title={name + (track?.artist ? ' · ' + track.artist : '') + ' · Jump to entry'}
+          onClick={() => {stopAudio(); setPreviewT(t);}}>
+          <time>{fmt(t-range.startSec,true)}</time>
+          <b>{slot.deck} ↳</b>
+          <span>#{i+1} {name}</span>
+          <small>{track?.artist}</small>
+        </button>
+      )}];
+    });
+    return [...entries, ...cards.map((row, i) => ({at: sortedCues[i].atSec, row}))]
+      // At the same displayed tenth, show the track entrance above the cue.
+      .sort((a,b) => Math.round(a.at * 10) - Math.round(b.at * 10)).map(item => item.row);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, sortedCues, selectedCue, loaded, thumbJobs, clipDur, presetName, stopAudio, clock, range?.startSec, range?.endSec]);
 
   const renderTransition = (cue: VizCue, index: number) => {
     const tr: CueTransition = cue.transition ?? { kind: 'crossfade' };
@@ -648,6 +886,16 @@ export default function ClipEditorView() {
       {/* ── Source bar ── */}
       <header className="ce-bar">
         <span className="ce-mode-label">CLIP</span>
+        {source?.kind==='set' && <>
+          <button className="btn btn-mini" disabled={!loaded} onClick={()=>void backToMix(Number(source.uuid.split('@')[0]))}>Mix Editor</button>
+          {!isLive(source) && <button className="btn btn-mini" onClick={()=>{
+            const id=Number(source.uuid.split('@')[0]);
+            rememberTime(id,clock.read());
+            setSource(setBoardSource(id,'live'));
+          }}>Follow draft</button>}
+          {liveSet && <span className="ce-muted">{draftStatus}</span>}
+        </>}
+        {source?.kind==='set' && <span className="ce-muted" title="Live Set playback · waveform-based preview meters · MP4 export unavailable">{loaded?.scene.title??'Set'}</span>}
         {source?.kind === 'session' && <span className="ce-muted">Session span {fmt(source.startS)}–{fmt(source.endS)}</span>}
         <button className={`btn btn-mini${spanOpen ? ' btn-selected' : ''}`} onClick={() => setSpanOpen(!spanOpen)} title="Clip an arbitrary Session span">SESSION SPAN</button>
         {spanOpen && (
@@ -672,7 +920,7 @@ export default function ClipEditorView() {
             if (!storyboardsOpen) setStoryboardName(spec?.look.title || loaded?.scene.title || '');
             setStoryboardsOpen(!storyboardsOpen);
           }}>STORYBOARDS</button>
-        <button className="btn btn-primary" disabled={!renderDone || busy} onClick={() => void run().catch(() => {})} data-testid="export-button">
+        <button className="btn btn-primary" title={source?.kind==="set"?"Set video export unavailable":undefined} disabled={!renderDone || busy} onClick={() => void run().catch(() => {})} data-testid="export-button">
           {exporting ? `EXPORTING ${pct}%` : 'EXPORT MP4'}
         </button>
       </header>
@@ -733,10 +981,11 @@ export default function ClipEditorView() {
 
       {/* ── Preview + inspector ── */}
       <div className={`ce-body${pickerOpen ? '' : ' ce-body-nopicker'}`}>
+        <div className="ce-monitor">
         <div className="ce-stage">
           <canvas ref={previewRef} width={spec && spec.width > spec.height ? 960 : 540} height={spec && spec.width > spec.height ? 540 : 960} className={`ce-preview${spec && spec.width > spec.height ? ' ce-preview-wide' : ''}`} />
           {!source && <div className="ce-empty">Pick a Routine, Transition, Take or Session span.</div>}
-          {source && !rendered && !loadError && (
+          {source && !rendered && !loaded?.arrangement && !loadError && (
             <div className="ce-empty">
               {loaded ? `Rendering the mix for preview… ${pct}%` : 'Loading…'}
               <div className="ce-progress"><div style={{ width: `${pct}%` }} /></div>
@@ -744,12 +993,22 @@ export default function ClipEditorView() {
           )}
         </div>
 
+        {spec && loaded && range && <ClipFeedback key={notePrefix}
+          prefix={notePrefix} notes={notes}
+          frozenNotes={liveSet ? undefined : loaded?.arrangement?.storyboard?.notes}
+          onNotes={liveSet ? setBoardNotes : undefined} start={range.startSec} end={range.endSec}
+          active={viewActive} presetName={presetName}
+          refresh={()=>refreshNotes(v=>v+1)}
+          capture={()=>feedbackPoint(clock.read(),range.startSec,sortedCues,loaded.scene,playing)}
+          seek={t=>{stopAudio();setPreviewT(t)}}
+        />}
+        </div>
         {spec && loaded && range && full && (
-          <aside className="ce-inspector">
+          <aside className={spec.width > spec.height ? "ce-inspector ce-wide" : "ce-inspector"}>
             <nav className="ce-tabs">
               {([['storyboard', 'STORYBOARD'], ['scene', sceneIdx !== null ? `SCENE ${sceneIdx + 1}` : 'SCENE'], ['look', 'BASE LOOK'], ['output', 'OUTPUT']] as [Tab, string][]).map(([t, label]) => (
                 <button key={t} className={`btn btn-mini${tab === t ? ' btn-selected' : ''}`}
-                  onClick={() => { if (t === 'scene' && sceneIdx === null) setSelectedCue(sceneAtPlayhead); setTab(t); }}>{label}</button>
+                  onClick={() => { if (t === 'scene' && sceneIdx === null) setSelectedCue(currentScene()); setTab(t); }}>{label}</button>
               ))}
             </nav>
 
@@ -800,34 +1059,11 @@ export default function ClipEditorView() {
                 <section className="ce-group">
                   <h4>Scenes <span className="ce-muted">{sortedCues.length} · click to edit preset + look together · default crossfade
                     <input className="ce-inline-num" type="number" step={0.5} min={0} value={spec.viz.crossfadeSec} onChange={(e) => update({ viz: { ...spec.viz, crossfadeSec: Number(e.target.value) } })} /> s</span></h4>
-                  <div className="ce-scenes">
-                    {sortedCues.map((cue, i) => {
-                      const pulse = i > 0 && sortedCues[i - 1].presetId === cue.presetId && !cue.look && !cue.transition;
-                      const end = sortedCues.slice(i + 1).find((c) => c.presetId !== cue.presetId || c.look)?.atSec ?? clipDur;
-                      return (
-                        <div key={`${i}-${cue.atSec}`}
-                          className={`ce-scene${selectedCue === i ? ' ce-scene-selected' : ''}${sceneAtPlayhead === i ? ' ce-scene-now' : ''}${pulse ? ' ce-scene-pulse' : ''}`}
-                          onClick={() => openScene(i)}>
-                          <div className="ce-thumb" style={(sceneThumbs.get(sceneThumbKey(i)) ?? thumbs.get(cue.presetId)) ? { backgroundImage: `url(${sceneThumbs.get(sceneThumbKey(i)) ?? thumbs.get(cue.presetId)})` } : undefined} />
-                          <div className="ce-scene-main">
-                            <div className="ce-scene-line">
-                              <span className="ce-cue-time">{fmt(cue.atSec, true)}</span>
-                              <span className="ce-cue-preset">{pulse ? <span className="ce-muted">pulse · {cue.impact ?? 'none'}</span> : presetName(cue.presetId)}</span>
-                              {!pulse && <span className="ce-muted">{Math.max(0, end - cue.atSec).toFixed(0)}s</span>}
-                            </div>
-                            <div className="ce-scene-line">
-                              {transitionBadge(cue.transition) && <span className="ce-badge ce-badge-tr">{transitionBadge(cue.transition)}</span>}
-                              {cue.impact && cue.impact !== 'none' && !pulse && <span className="ce-muted">{cue.impact}</span>}
-                              {lookSummary(i).map((t) => <span key={t} className="ce-badge ce-badge-look">{t}</span>)}
-                            </div>
-                          </div>
-                          {i > 0 && <button className="btn btn-mini" title="Remove scene" onClick={(e) => { e.stopPropagation(); setCues(sortedCues.filter((_, k) => k !== i)); setSelectedCue(null); }}>×</button>}
-                        </div>
-                      );
-                    })}
+                  <div className="ce-scenes" ref={listRef}>
+                    {sceneCards}
                   </div>
                   <button className="btn btn-mini" onClick={() => {
-                    const at = snap(previewT - range.startSec);
+                    const at = snap(clock.read() - range.startSec);
                     const prev = [...sortedCues].reverse().find((c) => c.atSec <= at);
                     const next = [...sortedCues, { atSec: at, presetId: prev?.presetId ?? 'voyage', impact: 'flash' as const }].sort((a, b) => a.atSec - b.atSec);
                     setCues(next);
@@ -870,7 +1106,7 @@ export default function ClipEditorView() {
 
                       <div className="ce-group">
                         <div className="ce-scene-viz">
-                          <div className="ce-thumb ce-thumb-lg" style={sceneThumbs.get(sceneThumbKey(sceneIdx)) ? { backgroundImage: `url(${sceneThumbs.get(sceneThumbKey(sceneIdx))})` } : undefined} />
+                          <Thumbnail preview={thumbJobs[sceneIdx].preview} large />
                           <div className="ce-scene-main">
                             <h4>Visualizer</h4>
                             <div className="ce-seg">
@@ -1016,10 +1252,16 @@ export default function ClipEditorView() {
       {loaded && range && full && spec && (
         <footer className="ce-transport">
           <div className="ce-transport-row">
-            <button className="btn btn-mini ce-play" disabled={!rendered || (busy && renderDone)} onClick={() => (playing ? stopAudio() : play())}>{playing ? '❚❚' : '▶'}</button>
-            <span className="ce-clock">{fmt(previewT - range.startSec, true)} <span className="ce-muted">/ {fmt(clipDur, true)}</span></span>
-            <button className="btn btn-mini" onClick={() => update({ range: { startSec: Math.min(previewT, range.endSec - 2), endSec: range.endSec } })} title="Clip starts at the playhead">IN ⇤</button>
-            <button className="btn btn-mini" onClick={() => update({ range: { startSec: range.startSec, endSec: Math.max(previewT, range.startSec + 2) } })} title="Clip ends at the playhead">⇥ OUT</button>
+            <button className="btn btn-mini ce-play" disabled={(!rendered && !loaded?.arrangement) || (busy && renderDone)} onClick={() => (playing ? stopAudio() : play())}>{playing ? '❚❚' : '▶'}</button>
+            <select aria-label="Visualizer preview resolution" title="Visualizer resolution during editing. Waveforms and output settings stay unchanged." value={resolution}
+              onChange={e=>setResolution(Number(e.target.value) as 270|360|540)}>
+              <option value="270">Viz · 270p</option>
+              <option value="360">Viz · 360p</option>
+              <option value="540">Viz · 540p</option>
+            </select>
+            <TransportClock clock={clock} start={range.startSec} duration={clipDur} />
+            <button className="btn btn-mini" onClick={() => update({ range: { startSec: Math.min(clock.read(), range.endSec - 2), endSec: range.endSec } })} title="Clip starts at the playhead">IN ⇤</button>
+            <button className="btn btn-mini" onClick={() => update({ range: { startSec: range.startSec, endSec: Math.max(clock.read(), range.startSec + 2) } })} title="Clip ends at the playhead">⇥ OUT</button>
             {rendered && !renderDone && <span className="ce-muted">rendering {pct}% · preview ready to {fmt(Math.max(0, readyUntil - range.startSec))}</span>}
             <span className="ce-grow" />
             <span className="ce-legend"><i className="ce-dot-drop" />drop <i className="ce-dot-cue" />cue <i className="ce-dot-pulse" />pulse</span>
@@ -1028,8 +1270,9 @@ export default function ClipEditorView() {
             routine={loaded.routine}
             full={full}
             range={range}
-            t={previewT}
-            metric={rendered ? metric : null}
+            clock={clock}
+            notes={notes}
+            metric={rendered || loaded?.arrangement ? metric : null}
             readyUntil={renderDone ? null : readyUntil}
             cues={sortedCues}
             crossfadeSec={spec.viz.crossfadeSec}

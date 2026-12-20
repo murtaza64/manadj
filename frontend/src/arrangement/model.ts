@@ -39,7 +39,7 @@ export type Block = {
   end: number
   parent?: string
 }
-export type Project = { clips: Clip[]; blocks: Block[]; tempo: Point[] }
+export type Project = { storyboard?: import('./linkedBoard').LinkedBoard; clips: Clip[]; blocks: Block[]; tempo: Point[] }
 export const clamp = (x: number, min: number, max: number) => Math.min(max, Math.max(min, x))
 export const endOf = (c: Clip) => c.start + c.length
 export const extent = (p: Project) => Math.max(8, ...p.clips.map(endOf), ...p.blocks.map((b) => b.end))

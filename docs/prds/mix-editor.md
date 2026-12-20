@@ -157,3 +157,11 @@ A **Mix editor** mode: arrange Tracks on a horizontal timeline, where each adjac
 Port: never (the continuous four-deck Set editor is desktop-only).
 
 After 350 ms without another edit, the editor replaces one database draft per Set. Save version creates an immutable revision and retires its draft in the same transaction. Reset returns to that revision or the initial plan. Reopening resumes the draft. Concurrent changes require review. Local storage covers interrupted saves and Session imports before a Set exists. The Library player continues to use the Set's pins.
+
+## Storyboard editing in a Set
+
+The side inspector has two tabs, Transitions and Visuals. Both keep the preview visible. Changing tabs keeps the transport, detail viewport, bottom overview and each tab’s selection intact. Selecting a MIX block opens Transitions. Selecting a VIZ block opens Visuals.
+
+The desktop study at `/preview-storyboard.html` uses an in-memory copy of Set 6 and simulated beat energy. Try moving Fatso by 32 beats with its scene attached to cue 4, then undo and repeat with the scene fixed to a Set beat. The Jungle scene placements are estimates relative to the Routine start.
+
+Port: never (this study depends on the desktop continuous Set editor).

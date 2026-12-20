@@ -737,3 +737,23 @@ def test_set_autosave_and_checkpoint_share_one_writer_guard(client, make_track, 
     assert client.get(path).json()["draft"]["clips"][0]["deck"] == "D"
     assert client.delete(f"/api/sets/{sid}").status_code == 204
     assert not db_session.query(models.SetArrangementDraft).count()
+
+
+def test_set_storyboard_frozen_with_revision(client, make_track):
+    path = f"/api/sets/{make_set(client)['id']}/arrangement"
+    tid = make_track().id
+    doc = performance(tid)
+    doc["storyboard"] = {
+        "tempo": doc["tempo"],
+        "starts": [[0, tid, 0]],
+        "spec": {"viz": {"cues": [{"atSec": 5, "presetId": "voyage"}]}},
+        "notes": [{"id": "n", "text": "listen here"}],
+    }
+    body = {"base_revision": 0, "document": doc}
+    assert client.put(path + "/draft", json={**body, "token": "a"}).status_code == 200
+    assert client.get(path).json()["draft"]["storyboard"] == doc["storyboard"]
+    assert client.put(path, json={**body, "draft_token": "a"}).json()["revision"] == 1
+    doc["storyboard"]["notes"].clear()
+    assert client.put(path, json={**body, "base_revision": 1}).json()["revision"] == 2
+    assert client.get(path).json()["document"]["storyboard"]["notes"] == []
+    assert client.get(path + "?revision=1").json()["document"]["storyboard"]["notes"][0]["id"] == "n"

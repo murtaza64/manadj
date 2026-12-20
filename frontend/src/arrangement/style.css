@@ -367,3 +367,12 @@
     text-align: left;
   }
 }
+
+.studio .mix-clip[data-selected]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--tint);
+  background: color-mix(in srgb, var(--tint) 7%, transparent);
+  pointer-events: none;
+}

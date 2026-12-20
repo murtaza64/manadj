@@ -58,7 +58,23 @@ class Passage(DocumentModel):
     parent: str | None = None
 
 
+class LinkedBoard(DocumentModel):
+    spec: dict
+    notes: list[dict]
+    starts: list[tuple[Identity, Identity, Beat]]
+    tempo: list[tuple[Beat, FiniteFloat]]
+
+    @model_validator(mode="after")
+    def validate_board(self):
+        if not self.tempo or any(bpm <= 0 for _, bpm in self.tempo):
+            raise ValueError("Invalid storyboard clock")
+        if not isinstance(self.spec.get("viz"), dict) or not isinstance(self.spec["viz"].get("cues"), list):
+            raise ValueError("Missing storyboard cues")
+        return self
+
+
 class Arrangement(DocumentModel):
+    storyboard: LinkedBoard | None = None
     version: Literal[1] = 1
     clips: list[Appearance] = Field(min_length=1)
     blocks: list[Passage]

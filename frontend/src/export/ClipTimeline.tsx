@@ -1,3 +1,5 @@
+import {noteTime, type ClipNote} from './feedbackModel';
+import type { ClipClock } from './clipClock';
 /**
  * Clip editor timeline (#377 r3): the whole source on one canvas — per-deck
  * presence envelopes (post-fader level), drops, 16-bar phrase ticks of the
@@ -20,7 +22,8 @@ interface Props {
   routine: PlannedRoutine;
   full: { startSec: number; endSec: number };
   range: { startSec: number; endSec: number };
-  t: number;
+  clock: ClipClock;
+  notes: ClipNote[];
   metric: ClipMetric | null;
   /** Progressive render: mix second rendered so far (null = complete). */
   readyUntil?: number | null;
@@ -78,16 +81,26 @@ export function ClipTimeline(props: Props) {
     return { xOf, secOf };
   };
 
-  // Keep the playhead in view: page forward when it runs off the edge
-  // (adjusted during render when t changes, not in an effect).
-  const [followT, setFollowT] = useState(props.t);
-  if (props.t !== followT) {
-    setFollowT(props.t);
-    if (view && (props.t > view.endSec || props.t < view.startSec)) {
-      const span = view.endSec - view.startSec;
-      setView(clampView({ startSec: props.t - span * 0.1, endSec: props.t + span * 0.9 }, props.full));
-    }
-  }
+  const needle = useRef<HTMLDivElement>(null);
+  const [width, resize] = useState(0);
+  useEffect(() => {
+    const observer = new ResizeObserver(([r]) => resize(r.contentRect.width));
+    observer.observe(canvasRef.current!);
+    return () => observer.disconnect();
+  }, []);
+  useEffect(() => {
+    const tick = (follow = true) => {
+      const t = props.clock.read();
+      const v = viewRef.current;
+      if (follow && v && (t > v.endSec || t < v.startSec)) {
+        const span = v.endSec - v.startSec;
+        setView(clampView({startSec:t-span*.1,endSec:t+span*.9}));
+      }
+      if (needle.current) needle.current.style.transform = 'translateX(' + (geom(width).xOf(t)-1) + 'px)';
+    };
+    tick(false);
+    return props.clock.subscribe(tick);
+  }, [props.clock, width, view, props.full.startSec, props.full.endSec]);
 
   // Wheel: zoom (vertical / pinch) around the pointer, pan (horizontal / shift).
   useEffect(() => {
@@ -126,7 +139,7 @@ export function ClipTimeline(props: Props) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const { routine, full, range, t, metric, cues, selectedCue } = props;
+    const { routine, full, range, metric, cues, selectedCue } = props;
     const { xOf, secOf } = geom(w);
     const v = view ?? full;
     ctx.fillStyle = CRUST;
@@ -269,9 +282,6 @@ export function ClipTimeline(props: Props) {
       ctx.fillStyle = OVERLAY0;
       ctx.fillText('rendering…', rx + 6, RULER_H + FLAG_H + 8);
     }
-    // Playhead
-    ctx.fillStyle = PLAYHEAD;
-    ctx.fillRect(Math.round(xOf(t)) - 1, 0, 2, height);
     ctx.restore();
     // Zoomed: where the view sits in the source.
     if (view) {
@@ -283,7 +293,9 @@ export function ClipTimeline(props: Props) {
       ctx.fillStyle = ROUTINE_ACCENT;
       ctx.fillRect(bx, height - 3, bw, 3);
     }
-  });
+  }, [width, height, view, props.routine, props.full.startSec, props.full.endSec,
+    props.range.startSec, props.range.endSec, props.metric, props.cues, props.selectedCue,
+    props.crossfadeSec, props.readyUntil]);
 
   const hit = (x: number, y: number) => {
     const canvas = canvasRef.current!;
@@ -333,7 +345,10 @@ export function ClipTimeline(props: Props) {
     else if (d.kind === 'seek') p.onSeek(Math.max(p.range.startSec, Math.min(p.range.endSec, sec)));
   };
 
+  const visible = view ?? props.full;
+  const fraction = (sec: number) => (sec-visible.startSec)/(visible.endSec-visible.startSec);
   return (
+    <div style={{position:"relative",overflow:"hidden"}}>
     <canvas
       ref={canvasRef}
       className="ce-timeline"
@@ -344,5 +359,19 @@ export function ClipTimeline(props: Props) {
       onDoubleClick={() => setView(null)}
       title="wheel / pinch: zoom · shift+wheel: pan · double-click: show all"
     />
+    {props.notes.length>0 && <div className="ce-note-rail" style={{marginInline:PAD_X}}>
+      {props.notes.map(n=>{
+        const a=n.start.time,b=n.end.time;
+        if(a<visible.startSec||a>visible.endSec||a<props.range.startSec||a>props.range.endSec)return null;
+        const label=noteTime(a-props.range.startSec)+' · '+n.text;
+        return <button key={n.id} title={label} aria-label={label}
+          style={{left:100*fraction(a)+'%'}}
+          onClick={()=>props.onSeek(a)}>
+          <span style={{width:Math.abs(fraction(b)-fraction(a))*Math.max(0,width-2*PAD_X),right:b<a?'50%':undefined}}/>
+        </button>
+      })}
+    </div>}
+    <div ref={needle} style={{position:'absolute',pointerEvents:'none',top:0,left:0,height,width:2,background:PLAYHEAD}}/>
+    </div>
   );
 }

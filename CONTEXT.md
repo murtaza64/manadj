@@ -91,6 +91,15 @@ _Avoid_: mix (retired), setlist, auto playlist
 **Track appearance**:
 One use of a Track in a Set, with its own placement, Deck assignment and edits. Playing the same Track again can create another appearance, while a Jump within an appearance keeps its identity.
 
+**Storyboard**:
+The sequence of visual Scenes accompanying a performance. A Set can have one continuous Storyboard spanning its Track appearances.
+
+**Scene**:
+A change of visualizer preset or look at a musical moment, including the transition into that look.
+
+**Scene anchor**:
+The musical reference that places a Scene. It can follow a cue in a particular Track appearance or stay at a fixed beat in the Set.
+
 **Dormant pin**:
 A Set's memory of a pin whose adjacency was broken by reordering or removal — kept per ordered pair, per Set, and restored automatically when that pair becomes adjacent in that Set again (restoring a manually-pinned Take honors the original manual act). Strictly per-Set: another Set with the same pair gets auto-fill, not this Set's memory. Cameo pins go Dormant the same way — keyed on their host Track per Set — when that Track is removed, restoring if it returns. Makes reordering non-destructive — the discard warning it replaced (decided then overturned 2026-07-05) is gone.
 

@@ -1,3 +1,6 @@
+import { readArrangement } from '../arrangement/revisions'
+import type { Project } from '../arrangement/model'
+import { storyboardPlan } from './setStoryboard'
 /**
  * Clip → portrait MP4 (#377). Orchestrates: resolve the clip's source to
  * a RoutineDetail (Routine, Transition projection, candidate / Routine
@@ -41,6 +44,7 @@ export interface ExportProgress {
 }
 
 export interface LoadedClip {
+  arrangement?: Project;
   detail: RoutineDetailWire;
   routine: PlannedRoutine;
   scene: RoutineScene;
@@ -52,6 +56,7 @@ export interface LoadedClip {
 // ── Source resolution ────────────────────────────────────────────────────
 
 interface ResolvedSource {
+  arrangement?: Project;
   detail: RoutineDetailWire;
   castBpms: number[];
   targetBpm: number;
@@ -76,7 +81,18 @@ function derivedTitle(detail: RoutineDetailWire, tracks: Map<number, Track>, kin
     : `${t(first)} → ${t(last)} (${detail.cast.length} tracks)`;
 }
 
-export async function resolveClipSource(source: ClipSource): Promise<ResolvedSource & { tracks: Map<number, Track> }> {
+export async function resolveClipSource(source: ClipSource, live?: Project): Promise<ResolvedSource & { tracks: Map<number, Track> }> {
+  if (source.kind === 'set') {
+    const [id,revision]=source.uuid.split('@').map(Number);
+    if(!Number.isSafeInteger(id)||id<1||(!live && (!Number.isSafeInteger(revision)||revision<1)))throw Error('Invalid Set revision');
+    const [{document:p},set]=await Promise.all([live ? {document:live} : readArrangement(id,revision),api.sets.get(id)]);
+    if(!p)throw Error('Saved Set revision missing');
+    const cast=p.clips.map(c=>c.track), title=set.name+(live?' · Live draft':' · Rev '+revision);
+    const detail:RoutineDetailWire={uuid:source.uuid,name:title,cast,entry_offsets_beats:p.clips.map(c=>c.start),
+      entry_positions:p.clips.map(c=>c.runs[0]?.[2]??0),duration_beats:storyboardPlan(p).playbackBounds.endBeat,
+      origin_take_uuid:null,created_at:null,events:[]};
+    return {arrangement:p,detail,castBpms:p.clips.map(c=>c.bpm),targetBpm:p.tempo[0][1],title,tracks:await fetchTracks([...new Set(cast)])};
+  }
   if (source.kind === 'transition') {
     const rows = await api.transitions.list();
     const row = rows.find((r) => r.uuid === source.uuid);
@@ -130,8 +146,8 @@ async function loadArtwork(trackId: number): Promise<ImageBitmap | null> {
 }
 
 /** Load everything the scene needs (no audio). */
-export async function loadClip(spec: ClipSpec): Promise<LoadedClip> {
-  const src = await resolveClipSource(spec.source);
+export async function loadClip(spec: ClipSpec, live?: Project): Promise<LoadedClip> {
+  const src = await resolveClipSource(spec.source, live);
   const { detail, tracks } = src;
   const ids = Array.from(new Set(detail.cast));
   const cueRows = (await api.hotcues.getBulk(ids)) as Record<number, HotCue[]>;
@@ -140,7 +156,7 @@ export async function loadClip(spec: ClipSpec): Promise<LoadedClip> {
     const bpm = tracks.get(id)?.bpm;
     if (typeof bpm === 'number' && bpm > 0) trackBpms.set(id, bpm);
   }
-  const { planned } = buildEditorRoutine(detail, src.castBpms, src.targetBpm, src.edits);
+  const planned = src.arrangement ? storyboardPlan(src.arrangement) : buildEditorRoutine(detail, src.castBpms, src.targetBpm, src.edits).planned;
 
   const sceneTracks = new Map<number, SceneTrack>();
   const trackMetrics = new Map<number, TrackMetric>();
@@ -190,7 +206,7 @@ export async function loadClip(spec: ClipSpec): Promise<LoadedClip> {
     look: spec.look,
   };
   scene.metric = buildClipMetric(planned, trackMetrics, scene.range);
-  return { detail, routine: planned, scene, trackBpms, tracks, trackMetrics };
+  return { arrangement:src.arrangement, detail, routine: planned, scene, trackBpms, tracks, trackMetrics };
 }
 
 export function clipRange(spec: ClipSpec, routine: PlannedRoutine): { startSec: number; endSec: number } {
@@ -377,14 +393,15 @@ export class BackgroundProgramme {
   private size: [number, number];
   /** `range` = the clip (cue times are clip-relative); `metersStartSec` =
    * the render's start (meter step 0); `landscape`: 960×540 layers. */
-  constructor(meters: RenderMeters, routine: PlannedRoutine, range: { startSec: number; endSec: number }, metric?: ClipMetric | null, metersStartSec = range.startSec, landscape = false) {
+  constructor(meters: RenderMeters, routine: PlannedRoutine, range: { startSec: number; endSec: number }, metric?: ClipMetric | null, metersStartSec = range.startSec, landscape = false, backgroundHeight: 108 | 270 | 360 | 540 = BG_W) {
     this.range = range;
-    this.size = landscape ? [BG_H, BG_W] : [BG_W, BG_H];
+    const longSide = Math.round(backgroundHeight * BG_H / BG_W);
+    this.size = landscape ? [longSide, backgroundHeight] : [backgroundHeight, longSide];
     this.feed = createOfflineVisualizerFeed(meters, routine, metersStartSec, metric);
   }
   private layer(id: string, t: number): BackgroundLayer {
     let l = this.layers.get(id);
-    if (l && (t - l.lastT > LAYER_IDLE_SEC || t < l.lastT - LAYER_IDLE_SEC || (l.fallback && exportPresetById(id).id === id))) {
+    if (l && l.fallback && exportPresetById(id).id === id) {
       l.layer.dispose();
       this.layers.delete(id);
       l = undefined;
@@ -403,8 +420,10 @@ export class BackgroundProgramme {
     for (const l of this.layers.values()) l.layer.dispose();
     this.layers.clear();
   }
-  private sweep(t: number): void {
+  private sweep(t: number, currentId: string): void {
+    const thumbnail = Math.min(...this.size) === 108;
     for (const [id, l] of this.layers) {
+      if (thumbnail && id === currentId) continue;
       if (Math.abs(t - l.lastT) > LAYER_IDLE_SEC) {
         l.layer.dispose();
         this.layers.delete(id);
@@ -415,7 +434,7 @@ export class BackgroundProgramme {
   at(spec: ClipSpec, t: number, dt: number): { canvas: HTMLCanvasElement; alpha: number }[] {
     const s = t - this.range.startSec;
     const v = vizAt(spec, s);
-    this.sweep(t);
+    this.sweep(t, v.presetId);
     const cur = this.layer(v.presetId, t);
     const frame = this.feed.frameAt(t, dt, presetParamsFor(v.presetId, v.params));
     const ov = overlayAt(spec, s);

@@ -10,6 +10,7 @@
  *
  * Logical canvas is 1080×1920; `drawRoutineFrame` scales to the target.
  */
+import { deckAccent } from './deckMotion';
 import type { DecodedWaveform } from '../waveform/blob';
 import type { RGB, StyleParams } from '../waveform/styles';
 import { createStripHistory, type StripHistory, type StripValues } from '../performance/stripHistory';
@@ -363,7 +364,7 @@ function drawHeader(
   const pos = headerPositionAt(scene, t);
   const { routine } = scene;
   const rowY = y + 52;
-  ctx.font = font(Math.round(26 * (1 + 0.08 * pulse * motionK)), true);
+  ctx.font = font(26, true);
   // Right readout: drop countdown when one is near, else bar-of-phrase.
   const barSec = routine.secPerBeat * 4;
   const nextDrop = scene.metric?.events.find((e) => e.drop && e.t > t - barSec && e.t - t < barSec * 8) ?? null;
@@ -1232,7 +1233,7 @@ function drawLane(
   }
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
-  ctx.font = font(Math.round(26 * (1 + 0.05 * pulse * motionK)), true);
+  ctx.font = font(26, true);
   if (look.showTitles && headerAlpha(lf.slotIndex) > 0.01) {
     ctx.save();
     ctx.globalAlpha *= headerAlpha(lf.slotIndex);
@@ -2390,7 +2391,7 @@ function drawDeckTitle(
   ctx.globalAlpha *= headerAlpha(lf.slotIndex);
   ctx.textBaseline = 'middle';
   ctx.textAlign = align;
-  ctx.font = font(Math.round(size * (1 + 0.05 * pulse * motionK)), true);
+  ctx.font = font(size, true);
   const title = lf.track ? (revealed ? lf.track.title : ID_LABEL) : '—';
   glowText(ctx, ellipsize(ctx, title, w), x, y, deckColor, dim ? 0 : 10 * look.glow * (1 + 2 * pulse), dim ? 'rgba(255,255,255,0.5)' : '#ffffff');
   ctx.font = font(Math.round(size * 0.7));
@@ -3130,11 +3131,14 @@ export function drawRoutineFrame(
       lastBar = toDrop < barSec ? build * (1 - toDrop / barSec) : 0;
     }
   }
+  let accent = 0;
   {
     let k = 0;
     for (const e of scene.metric?.events ?? []) {
       if (!e.drop) continue;
       const dt = t - e.t;
+      // A double is one accent, even if both tracks drop together.
+      accent = Math.max(accent, deckAccent(dt / scene.routine.secPerBeat, e.level));
       if (dt >= 0 && dt < 8 * barSec) k = Math.max(k, 1 - dt / (8 * barSec));
       else if (dt < 0 && dt > -2 * barSec) k = Math.max(k, 1 + dt / (2 * barSec));
     }
@@ -3225,7 +3229,10 @@ export function drawRoutineFrame(
       : scene.metric ? scene.metric.visibilityAt(lf.slotIndex, t) : 1;
     return { lf, meter: m, vis };
   });
-  const uiZoom = 1 + 0.01 * beatK * motionK + zoomImpact * 0.12 + 0.035 * build;
+  // Keep glyph widths and truncation stable. Let the background take the
+  // impact zoom. Only the deck group gets a small, bounded drop accent.
+  const uiZoom = 1 + 0.004 * look.beatPulse * accent;
+  const deckLook = { ...look, wavePulse: look.wavePulse * 0.18 * accent };
   ctx.save();
   ctx.translate(SCENE_W / 2, L.lanes.y + L.lanes.h / 2);
   ctx.scale(uiZoom, uiZoom);
@@ -3233,9 +3240,9 @@ export function drawRoutineFrame(
   if (hideWaves) {
     // blackout with the waves: nothing but the overlays
   } else if (look.composite === 'stage') {
-    drawStage(ctx, scene, items, t, L.lanes.y, L.lanes.y + L.lanes.h, look, bg);
+    drawStage(ctx, scene, items, t, L.lanes.y, L.lanes.y + L.lanes.h, deckLook, bg);
   } else {
-    drawDecks(ctx, scene, items, t, meters.slot, L.lanes, look, bg, hud, !!soloDeck, decks.length, titleCard);
+    drawDecks(ctx, scene, items, t, meters.slot, L.lanes, deckLook, bg, hud, !!soloDeck, decks.length, titleCard);
   }
   ctx.restore();
 
