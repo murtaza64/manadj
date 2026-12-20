@@ -53,10 +53,17 @@ import { ensureExportPresets, exportPresetById, isPresetLoaded, presetCatalogue 
 import { PresetBrowser } from './PresetBrowser';
 import { LookControls } from './LookControls';
 import { clipSourceString, OPEN_CLIP_EVENT, parseClipSource, takePendingClipSource } from './clipEvents';
+import { beatLabel, mixBeat, snapCue, type SnapBeats } from './clipGrid';
 import { ClipTimeline } from './ClipTimeline';
 import { useViewActive } from '../contexts/viewActive';
 import { DECK_COLORS } from '../theme/deckColors';
 import './clipEditor.css';
+import { LayerIcon } from './LayerIcons';
+import { SceneLayers } from './SceneLayers';
+
+
+
+
 
 declare global {
   interface Window {
@@ -128,9 +135,29 @@ const VFX: { id: TransitionVfx; label: string }[] = [
 type Tab = 'storyboard' | 'scene' | 'look' | 'output';
 
 
-function TransportClock({clock, start, duration}: {clock: ClipClock; start: number; duration: number}) {
+function TransportClock({clock, start, duration, grid}: {grid: Parameters<typeof mixBeat>[0]; clock: ClipClock; start: number; duration: number}) {
   const stamp = useSyncExternalStore(clock.subscribe, () => fmt(clock.read() - start, true));
-  return <span className="ce-clock">{stamp} <span className="ce-muted">/ {fmt(duration, true)}</span></span>;
+  const beat = Math.floor(mixBeat(grid, clock.read()) + 1e-6);
+  return <><span className="ce-clock">{stamp} <span className="ce-muted">/ {fmt(duration, true)}</span></span><span className="ce-beat-clock">{beatLabel(beat)} · BEAT {beat + 1}</span></>;
+}
+
+function PreviewTransport({ playing, disabled, toggle }: { playing: boolean; disabled: boolean; toggle: () => void }) {
+  const active = useViewActive();
+  useEffect(() => {
+    if (!active || disabled) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.key !== ' ' ||
+        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]')) return;
+      if (document.querySelector('dialog[open], [aria-modal="true"], .setup-sequence')) return;
+      event.preventDefault();
+      if (!event.repeat) toggle();
+    };
+    document.addEventListener('keydown', keydown);
+    return () => document.removeEventListener('keydown', keydown);
+  }, [active, disabled, toggle]);
+  return <button className="btn btn-mini ce-play" aria-label={playing ? 'Pause preview' : 'Play preview'}
+    aria-keyshortcuts="Space" title="Play / pause preview (Space)" disabled={disabled} onClick={toggle}>{playing ? '❚❚' : '▶'}</button>;
 }
 
 export default function ClipEditorView() {
@@ -179,7 +206,7 @@ export default function ClipEditorView() {
     setPausedT(t);
   }, [clock]);
   const [playing, setPlaying] = useState(false);
-  const [tab, setTab] = useState<Tab>('storyboard');
+  const [tab, setTab] = useState<Tab>('scene');
   const [selectedCue, setSelectedCue] = useState<number | null>(null);
   const capturePlaying = useRef<(s:number, canvas:HTMLCanvasElement)=>void>(()=>{});
   const [auto, setAuto] = useState<AutoVizOptions>(DEFAULT_AUTO_VIZ);
@@ -290,7 +317,10 @@ export default function ClipEditorView() {
         setLoaded(l);
         const bounds = clipRange(s, l.routine);
         const position = live ? sharedTime(id) : undefined;
-        setPreviewT(Math.max(bounds.startSec, Math.min(bounds.endSec, position ?? bounds.startSec)));
+        const initial = Math.max(bounds.startSec, Math.min(bounds.endSec, position ?? bounds.startSec));
+        setPreviewT(initial);
+        const activeIndex = s.viz.cues.filter(c => c.atSec <= initial - bounds.startSec + 0.001).length - 1;
+        setSelectedCue(activeIndex >= 0 ? activeIndex : null);
         const full = { startSec: l.routine.mixStartSec, endSec: l.routine.mixEndSec };
         if(l.arrangement){
           l.scene.meters=storyboardMeters(l.scene)
@@ -344,6 +374,8 @@ export default function ClipEditorView() {
     void ensureExportPresets(ids).then(() => { if (live) { programmeRef.current?.programme.dispose(); programmeRef.current = null; setPresetEpoch((n) => n + 1); } });
     return () => { live = false; };
   }, [spec]);
+  const presetOptions = useMemo(() => [...presetCatalogue()].sort((a, b) => a.name.localeCompare(b.name))
+    .map((p) => <option key={p.id} value={p.id}>{p.name}</option>), []);
   const presetName = useMemo(() => {
     const names = new Map(presetCatalogue().map((p) => [p.id, p.name]));
     return (id: string) => names.get(id) ?? id;
@@ -558,17 +590,12 @@ export default function ClipEditorView() {
   const exporting = busy && (progress?.stage === 'frames' || progress?.stage === 'mux') && !!rendered;
   const metric = loaded?.scene.metric ?? null;
 
-  /** Snap a clip second to the nearest audible phrase/drop within 2 s. */
-  const snap = (s: number): number => {
-    if (!metric || !range) return s;
-    let best = s;
-    let bestD = 2;
-    for (const e of metric.events) {
-      if (e.tier < 4 && !e.drop) continue;
-      const d = Math.abs(e.t - range.startSec - s);
-      if (d < bestD) { bestD = d; best = e.t - range.startSec; }
-    }
-    return best;
+  const [snap, setSnap] = useState<SnapBeats>(1);
+  const moveCue = (i: number, at: number, free = false) => {
+    if (!loaded || !range || !i) return;
+    const next = snapCue(loaded.routine, range.startSec, at, free ? 0 : snap,
+      sortedCues[i - 1].atSec + 0.01, Math.min(clipDur, sortedCues[i + 1]?.atSec ?? Infinity) - 0.01);
+    if (next !== null && next !== sortedCues[i].atSec) patchCue(i, { atSec: next });
   };
 
   const look = spec?.look ?? DEFAULT_LOOK;
@@ -605,6 +632,9 @@ export default function ClipEditorView() {
     return clock.subscribe(highlight);
   }, [clock, sortedCues, range?.startSec, tab, loaded, selectedCue]);
   const sceneIdx = selectedCue !== null && sortedCues[selectedCue] ? selectedCue : null;
+  useEffect(() => {
+    if (sceneIdx !== null) listRef.current?.querySelector('.ce-scene-selected')?.scrollIntoView({ block: 'nearest' });
+  }, [sceneIdx]);
   const sceneCue = sceneIdx !== null ? sortedCues[sceneIdx] : null;
   const looks = useMemo(() => {
     let previous = spec?.look ?? DEFAULT_LOOK;
@@ -664,14 +694,20 @@ export default function ClipEditorView() {
   const [browseOpen, setBrowseOpen] = useState(false);
   const [paramsOpen, setParamsOpen] = useState(false);
   /** ◀ ▶ on a scene: the storyboard presets first, then the catalogue. */
+  const choosePreset = (i: number, id: string) => {
+    const cue = sortedCues[i];
+    if (cue.presetId !== id) patchCue(i, { presetId: id, params: undefined });
+    setSelectedCue(i);
+    setTab('scene');
+    previewAfterCue(cue);
+  };
   const stepPreset = (i: number, dir: 1 | -1) => {
     const cue = sortedCues[i];
     if (!cue) return;
     const ring = [...new Set([...auto.presets, ...presetCatalogue().map((p) => p.id)])];
     const k = ring.indexOf(cue.presetId);
     const id = ring[(k + dir + ring.length) % ring.length];
-    patchCue(i, { presetId: id, params: undefined });
-    previewAfterCue(cue);
+    choosePreset(i, id);
   };
   /** Scene thumbnails: a small frame of each scene as it looks once landed. */
   const thumbJobs = useMemo(() => sortedCues.map((c, i) => {
@@ -700,7 +736,7 @@ export default function ClipEditorView() {
   const [nearby, setNearby] = useState<number[]>([]);
   useEffect(() => {
     const list = listRef.current;
-    if (!loaded?.arrangement || !list || tab !== 'storyboard') return;
+    if (!loaded?.arrangement || !list) return;
     const cards = Array.from(list.querySelectorAll('.ce-scene'));
     const visible = new Set<number>();
     const observer = new IntersectionObserver(entries => {
@@ -716,8 +752,7 @@ export default function ClipEditorView() {
   }, [tab, loaded, sortedCues]);
   const queued = useMemo(() => {
     if (!loaded?.arrangement) return thumbJobs;
-    if (tab === 'scene' && sceneIdx !== null) return [thumbJobs[sceneIdx]];
-    return tab === 'storyboard' ? nearby.map(i => thumbJobs[i]).filter(Boolean) : [];
+    return [...new Set(sceneIdx === null ? nearby : [sceneIdx, ...nearby])].map(i => thumbJobs[i]).filter(Boolean);
   }, [loaded, tab, sceneIdx, nearby, thumbJobs]);
   useEffect(() => {
     const feed = rendered ?? (loaded?.arrangement && loaded.scene.meters ? {meters: loaded.scene.meters, startSec: 0} : null);
@@ -760,25 +795,26 @@ export default function ClipEditorView() {
   // A long set can have hundreds of scene cards. Transport changes and
   // feedback should leave the inspector alone. Scene actions read the live clock.
   const sceneCards = useMemo(() => {
-    if (tab !== 'storyboard') return null;
+
     const cards = sortedCues.map((cue, i) => {
-      const pulse = i > 0 && sortedCues[i - 1].presetId === cue.presetId && !cue.look && !cue.transition;
-      const end = sortedCues.slice(i + 1).find((c) => c.presetId !== cue.presetId || c.look)?.atSec ?? clipDur;
       return (
         <div key={`${i}-${cue.atSec}`} data-scene-index={i}
-          className={`ce-scene${selectedCue === i ? ' ce-scene-selected' : ''}${pulse ? ' ce-scene-pulse' : ''}`}
-          onClick={() => openScene(i)}>
-          <Thumbnail preview={thumbJobs[i].preview} />
+          className={`ce-scene${selectedCue === i ? ' ce-scene-selected' : ''}`}>
+          <button className="ce-open" aria-label={`Open scene ${i+1}`} onClick={() => openScene(i)}>
+            <Thumbnail preview={thumbJobs[i].preview} />
+          </button>
           <div className="ce-scene-main">
-            <div className="ce-scene-line">
-              <span className="ce-cue-time">{fmt(cue.atSec, true)}</span>
-              <span className="ce-cue-preset">{pulse ? <span className="ce-muted">pulse · {cue.impact ?? 'none'}</span> : presetName(cue.presetId)}</span>
-              {!pulse && <span className="ce-muted">{Math.max(0, end - cue.atSec).toFixed(0)}s</span>}
-            </div>
-            <div className="ce-scene-line">
-              {transitionBadge(cue.transition) && <span className="ce-badge ce-badge-tr">{transitionBadge(cue.transition)}</span>}
-              {cue.impact && cue.impact !== 'none' && !pulse && <span className="ce-muted">{cue.impact}</span>}
-              {lookSummary(i).map((t) => <span key={t} className="ce-badge ce-badge-look">{t}</span>)}
+            <button className="ce-rail-time" onClick={() => openScene(i)} title={lookSummary(i).join(' · ')}>
+              <b>{i+1}</b> {fmt(cue.atSec,true)} <span>{transitionBadge(cue.transition)} {cue.impact !== 'none' && cue.impact}</span>
+            </button>
+            <div className="ce-rail-preset">
+              <button aria-label={`Previous preset for scene ${i+1}`} onClick={() => stepPreset(i,-1)}>◀</button>
+              <select aria-label={`Scene ${i+1} preset`} value={cue.presetId} title={presetName(cue.presetId)}
+                onChange={e => choosePreset(i,e.target.value)}>
+                {nearby.includes(i) || !loaded?.arrangement || selectedCue === i ? presetOptions :
+                  <option value={cue.presetId}>{presetName(cue.presetId)}</option>}
+              </select>
+              <button aria-label={`Next preset for scene ${i+1}`} onClick={() => stepPreset(i,1)}>▶</button>
             </div>
           </div>
           {i > 0 && <button className="btn btn-mini" title="Remove scene" onClick={(e) => { e.stopPropagation(); setCues(sortedCues.filter((_, k) => k !== i)); setSelectedCue(null); }}>×</button>}
@@ -807,7 +843,7 @@ export default function ClipEditorView() {
       // At the same displayed tenth, show the track entrance above the cue.
       .sort((a,b) => Math.round(a.at * 10) - Math.round(b.at * 10)).map(item => item.row);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab, sortedCues, selectedCue, loaded, thumbJobs, clipDur, presetName, stopAudio, clock, range?.startSec, range?.endSec]);
+  }, [nearby, auto, presetOptions, sortedCues, selectedCue, loaded, thumbJobs, clipDur, presetName, stopAudio, clock, range?.startSec, range?.endSec]);
 
   const renderTransition = (cue: VizCue, index: number) => {
     const tr: CueTransition = cue.transition ?? { kind: 'crossfade' };
@@ -827,36 +863,40 @@ export default function ClipEditorView() {
     const decksHere = loaded ? sceneDecks(loaded.routine) : [];
     return (
       <>
-        <div className="ce-seg ce-wrap">
-          {TRANSITIONS.map((k) => <button key={k.id} title={k.title} className={`btn btn-mini${tr.kind === k.id ? ' btn-selected' : ''}`} onClick={() => setKind(k.id)}>{k.label}</button>)}
+        <div className="layer-options" role="group" aria-label="Transition type">
+          {TRANSITIONS.map(k => (
+            <button key={k.id} title={k.title} aria-pressed={tr.kind === k.id} onClick={() => setKind(k.id)}>
+              <LayerIcon id={k.id} />{k.id === 'vfx' ? 'VFX' : k.label.toLowerCase()}
+            </button>
+          ))}
         </div>
         {tr.kind === 'crossfade' && (
-          <div className="ce-fields">
-            <label>fade s<input type="number" step={0.25} min={0} placeholder={String(spec?.viz.crossfadeSec ?? 2)} value={tr.durationSec ?? ''}
-              onChange={(e) => setTr({ durationSec: e.target.value === '' ? undefined : Number(e.target.value) })} /></label>
+          <label className="layer-duration">Fade duration
+            <input type="number" step={0.25} min={0} placeholder={String(spec?.viz.crossfadeSec ?? 2)} value={tr.durationSec ?? ''}
+              onChange={e => setTr({ durationSec: e.target.value === '' ? undefined : Number(e.target.value) })} /> seconds
+          </label>
+        )}
+        {held && <>
+          <div className="layer-duration">Duration in bars
+            <label><input aria-label="Duration in seconds" type="number" step={0.25} min={0.1} value={Number((tr.durationSec ?? DEFAULT_HOLD_SEC).toFixed(3))}
+              onChange={e => setTr({ durationSec: Number(e.target.value) })} /> s</label>
           </div>
-        )}
-        {held && (
-          <>
-            <div className="ce-seg ce-wrap">
-              <span className="ce-muted">for</span>
-              <input className="ce-inline-num" type="number" step={0.25} min={0.1} value={tr.durationSec ?? DEFAULT_HOLD_SEC} onChange={(e) => setTr({ durationSec: Number(e.target.value) })} />
-              <span className="ce-muted">s</span>
-              {[0.5, 1, 2, 4, 8].map((b) => {
-                const d = Math.round(b * secPerBar * 100) / 100;
-                return <button key={b} className={`btn btn-mini${Math.abs((tr.durationSec ?? DEFAULT_HOLD_SEC) - d) < 0.02 ? ' btn-selected' : ''}`} onClick={() => setTr({ durationSec: d })}>{b === 0.5 ? '½' : b} BAR{b > 1 ? 'S' : ''}</button>;
-              })}
-            </div>
-            <div className="ce-seg">
-              {(['before', 'after'] as const).map((p) => (
-                <button key={p} className={`btn btn-mini${(tr.placement ?? defaultPlacement(tr.kind)) === p ? ' btn-selected' : ''}`} onClick={() => setTr({ placement: p })}
-                  title={p === 'before' ? 'The segment builds into the cue and ends on it' : 'The segment starts on the cue, then hands back'}>{p === 'before' ? '⇥ INTO CUE' : 'FROM CUE ⇤'}</button>
-              ))}
-            </div>
-          </>
-        )}
+          <div className="layer-segments" role="group" aria-label="Duration in bars">
+            {[0.5, 1, 2, 4, 8].map(b => {
+              const d = Math.round(b * secPerBar * 100) / 100;
+              return <button key={b} aria-pressed={Math.abs((tr.durationSec ?? DEFAULT_HOLD_SEC) - d) < 0.02}
+                onClick={() => setTr({ durationSec: d })}>{b === 0.5 ? '½' : b}</button>;
+            })}
+          </div>
+          <div className="layer-segments" role="group" aria-label="Placement">
+            {(['before', 'after'] as const).map(p => (
+              <button key={p} aria-pressed={(tr.placement ?? defaultPlacement(tr.kind)) === p}
+                onClick={() => setTr({ placement: p })}>{p === 'before' ? 'Ends at cue ⇥' : '⇤ Starts at cue'}</button>
+            ))}
+          </div>
+        </>}
         {tr.kind === 'blackout' && (
-          <label className="ce-check"><input type="checkbox" checked={!!tr.hideWaves} onChange={(e) => setTr({ hideWaves: e.target.checked })} />waves out too (full black)</label>
+          <label className="ce-check"><input type="checkbox" checked={!!tr.hideWaves} onChange={e => setTr({ hideWaves: e.target.checked })} />Hide waveforms for full black</label>
         )}
         {tr.kind === 'solo' && (
           <div className="ce-seg">
@@ -866,8 +906,8 @@ export default function ClipEditorView() {
           </div>
         )}
         {tr.kind === 'vfx' && (
-          <div className="ce-seg ce-wrap">
-            {VFX.map((v) => <button key={v.id} className={`btn btn-mini${(tr.vfx ?? 'rgb') === v.id ? ' btn-selected' : ''}`} onClick={() => setTr({ vfx: v.id })}>{v.label}</button>)}
+          <div className="layer-segments layer-fx" role="group" aria-label="Effect">
+            {VFX.map((v) => <button key={v.id} aria-pressed={(tr.vfx ?? 'rgb') === v.id} onClick={() => setTr({ vfx: v.id })}>{v.id === 'rgb' ? 'RGB split' : v.label.toLowerCase()}</button>)}
           </div>
         )}
         {tr.kind === 'blast' && (
@@ -1003,6 +1043,24 @@ export default function ClipEditorView() {
           seek={t=>{stopAudio();setPreviewT(t)}}
         />}
         </div>
+        {spec && loaded && range && (
+          <aside className={spec.width > spec.height ? "ce-rail ce-wide" : "ce-rail"} aria-label="Scenes">
+            <div className="ce-rail-heading">SCENES <span>{sortedCues.length}</span></div>
+            <div className="ce-scenes" ref={listRef}>{sceneCards}</div>
+            <button className="btn btn-mini" onClick={() => {
+              const at = snapCue(loaded.routine, range.startSec, clock.read() - range.startSec, snap, 0, clipDur - 0.01);
+              if (at === null) return;
+              const existing = sortedCues.findIndex((c) => Math.abs(c.atSec - at) < 0.01);
+              if (existing >= 0) { openScene(existing); return; }
+              const prev = [...sortedCues].reverse().find((c) => c.atSec <= at);
+              const next = [...sortedCues, { atSec: at, presetId: prev?.presetId ?? 'voyage', impact: 'flash' as const }].sort((a, b) => a.atSec - b.atSec);
+              setCues(next);
+              setSelectedCue(next.findIndex((c) => c.atSec === at));
+              setTab('scene');
+            }}>+ SCENE AT PLAYHEAD</button>
+          </aside>
+        )}
+
         {spec && loaded && range && full && (
           <aside className={spec.width > spec.height ? "ce-inspector ce-wide" : "ce-inspector"}>
             <nav className="ce-tabs">
@@ -1014,7 +1072,7 @@ export default function ClipEditorView() {
 
             {tab === 'storyboard' && (
               <div className="ce-pane">
-                <details className="ce-group ce-details" open={sortedCues.length <= 1}>
+                <details className="ce-group ce-details" open>
                   <summary><h4>Auto storyboard <span className="ce-muted">scenes on the drops + phrases of the audible tracks</span></h4></summary>
                   <div className="ce-seg">
                     {([['storyboard', 'ARC', 'Mixer-forward intro → blackout into the drop → restyles that brighten the visualizer and strip the UI'], ['rotation', 'ROTATION', 'Presets cycle on drops / phrases; optional varied transitions / look changes']] as const).map(([id, label, title]) => (
@@ -1057,26 +1115,15 @@ export default function ClipEditorView() {
                 </details>
 
                 <section className="ce-group">
-                  <h4>Scenes <span className="ce-muted">{sortedCues.length} · click to edit preset + look together · default crossfade
+                  <h4>Default crossfade <span className="ce-muted">
                     <input className="ce-inline-num" type="number" step={0.5} min={0} value={spec.viz.crossfadeSec} onChange={(e) => update({ viz: { ...spec.viz, crossfadeSec: Number(e.target.value) } })} /> s</span></h4>
-                  <div className="ce-scenes" ref={listRef}>
-                    {sceneCards}
-                  </div>
-                  <button className="btn btn-mini" onClick={() => {
-                    const at = snap(clock.read() - range.startSec);
-                    const prev = [...sortedCues].reverse().find((c) => c.atSec <= at);
-                    const next = [...sortedCues, { atSec: at, presetId: prev?.presetId ?? 'voyage', impact: 'flash' as const }].sort((a, b) => a.atSec - b.atSec);
-                    setCues(next);
-                    setSelectedCue(next.findIndex((c) => c.atSec === at));
-                    setTab('scene');
-                  }}>+ SCENE AT PLAYHEAD <span className="ce-muted">(snaps to phrase)</span></button>
                 </section>
               </div>
             )}
 
             {tab === 'scene' && (
               <div className="ce-pane">
-                {!sceneCue && <span className="ce-muted">Pick a scene in STORYBOARD or on the timeline.</span>}
+                {!sceneCue && <span className="ce-muted">Pick a scene from the list or timeline.</span>}
                 {sceneCue && sceneIdx !== null && (() => {
                   const cue = sceneCue;
                   const preset = isPresetLoaded(cue.presetId) ? exportPresetById(cue.presetId) : null;
@@ -1093,33 +1140,40 @@ export default function ClipEditorView() {
                       <div className="ce-scene-head">
                         <button className="btn btn-mini" disabled={sceneIdx === 0} onClick={() => openScene(sceneIdx - 1)}>◀</button>
                         <b>SCENE {sceneIdx + 1}/{sortedCues.length}</b>
+                        <strong>{presetName(cue.presetId)}</strong>
                         <button className="btn btn-mini" disabled={sceneIdx >= sortedCues.length - 1} onClick={() => openScene(sceneIdx + 1)}>▶</button>
                         <label className="ce-muted">at <input className="ce-inline-num" type="number" step={0.1} min={0} disabled={sceneIdx === 0} value={Number(cue.atSec.toFixed(2))}
                           onChange={(e) => patchCue(sceneIdx, { atSec: Math.max(0.1, Number(e.target.value)) })} /> s</label>
-                        <select className="ce-cue-impact" value={cue.impact ?? 'none'} onChange={(e) => patchCue(sceneIdx, { impact: e.target.value as VizImpact })} title="Impact on the cue">
-                          {IMPACTS.map((x) => <option key={x} value={x}>{x}</option>)}
-                        </select>
+                        {sceneIdx > 0 && snap > 0 && <button className="btn btn-mini" title="Align this scene to the selected grid"
+                          onClick={() => moveCue(sceneIdx, cue.atSec)}>SNAP TO GRID</button>}
                         <button className="btn btn-mini" title="Preview this scene" onClick={() => previewAfterCue(cue)}>◉ PREVIEW</button>
                         <span className="ce-grow" />
                         {sceneIdx > 0 && <button className="btn btn-mini" title="Remove scene" onClick={() => { setCues(sortedCues.filter((_, k) => k !== sceneIdx)); setSelectedCue(null); setTab('storyboard'); }}>DELETE</button>}
                       </div>
 
+                      <SceneLayers index={sceneIdx} cue={cue} look={sceneLook}
+                        prior={sceneIdx ? looks[sceneIdx - 1] : spec.look}
+                        end={sortedCues[sceneIdx + 1]?.atSec ?? clipDur} beat={loaded.routine.secPerBeat}
+                        patch={v => patchCue(sceneIdx, v)} change={setSceneLook} clear={clearSceneLook}
+                        seek={t => seekRef.current(t)} transition={renderTransition(cue, sceneIdx)}
+                        visualizer={
                       <div className="ce-group">
-                        <div className="ce-scene-viz">
-                          <Thumbnail preview={thumbJobs[sceneIdx].preview} large />
-                          <div className="ce-scene-main">
-                            <h4>Visualizer</h4>
-                            <div className="ce-seg">
-                              <button className="btn btn-mini" title="Previous preset" onClick={() => stepPreset(sceneIdx, -1)}>◀</button>
-                              <b className="ce-scene-preset">{presetName(cue.presetId)}</b>
-                              <button className="btn btn-mini" title="Next preset" onClick={() => stepPreset(sceneIdx, 1)}>▶</button>
-                              <button className={`btn btn-mini${browseOpen ? ' btn-selected' : ''}`} onClick={() => setBrowseOpen(!browseOpen)}>BROWSE</button>
-                              {preset && (preset.params ?? []).length > 0 && <button className={`btn btn-mini${paramsOpen ? ' btn-selected' : ''}`} onClick={() => setParamsOpen(!paramsOpen)}>PARAMS{Object.keys(params).length ? ` ${Object.keys(params).length}` : ''}</button>}
-                            </div>
-                            <span className="ce-muted">◀ ▶ step through the storyboard presets · BROWSE for all {presetCatalogue().length}</span>
-                          </div>
+                        <div className="layer-title">Visualizer
+                          <button aria-expanded={browseOpen} onClick={() => setBrowseOpen(!browseOpen)}>
+                            {browseOpen ? 'Close browser' : 'Browse presets'}
+                          </button>
+                        </div>
+                        <div className="layer-preset">
+                          <button aria-label="Previous preset" onClick={() => stepPreset(sceneIdx, -1)}>‹</button>
+                          <strong>{presetName(cue.presetId)}</strong>
+                          <button aria-label="Next preset" onClick={() => stepPreset(sceneIdx, 1)}>›</button>
                         </div>
                         {browseOpen && <PresetBrowser selected={[cue.presetId]} height={150} onPick={(id) => { patchCue(sceneIdx, { presetId: id, params: id === cue.presetId ? cue.params : undefined }); previewAfterCue(cue); }} />}
+                        {preset && !!preset.params?.length && (
+                          <button className="layer-expand" aria-expanded={paramsOpen} onClick={() => setParamsOpen(!paramsOpen)}>
+                            {paramsOpen ? '−' : '+'} Tune preset{Object.keys(params).length ? ` · ${Object.keys(params).length} adjusted` : ''}
+                          </button>
+                        )}
                         {paramsOpen && preset && (preset.params ?? []).length > 0 && (
                           <div className="ce-sliders">
                             {(preset.params ?? []).map((pp) => {
@@ -1136,11 +1190,8 @@ export default function ClipEditorView() {
                         )}
                       </div>
 
-                      <div className="ce-group">
-                        <h4>Arrives with <span className="ce-muted">{transitionBadge(cue.transition) || 'crossfade'}</span></h4>
-                        {renderTransition(cue, sceneIdx)}
-                      </div>
-
+                        }
+                        titleCard={
                       <div className="ce-group">
                         <h4>Title card</h4>
                         <label className="ce-check">
@@ -1162,14 +1213,14 @@ export default function ClipEditorView() {
                         </div>}
                       </div>
 
-                      <div className="ce-group">
-                        <h4>Look <span className="ce-muted">{changed === 0 ? 'same as before this scene' : `${changed} change${changed > 1 ? 's' : ''} from here on (magenta)`}</span></h4>
+                        }
+                        actions={
                         <div className="ce-seg">
-                          {changed > 0 && <button className="btn btn-mini" title="This scene inherits the look" onClick={() => patchCue(sceneIdx, { look: undefined })}>CLEAR CHANGES</button>}
-                          {prevLook && <button className="btn btn-mini" title="Repeat the previous scene's look changes" onClick={() => { patchCue(sceneIdx, { look: { ...prevLook } }); previewAfterCue(cue); }}>COPY PREVIOUS SCENE</button>}
+                          {changed > 0 && <button className="btn btn-mini" title="This scene inherits the look" onClick={() => patchCue(sceneIdx, { look: undefined })}>Clear look changes</button>}
+                          {prevLook && <button className="btn btn-mini" title="Repeat the previous scene's look changes" onClick={() => { patchCue(sceneIdx, { look: { ...prevLook } }); previewAfterCue(cue); }}>Copy previous look changes</button>}
                         </div>
-                      </div>
-                      <LookControls look={sceneLook} onChange={setSceneLook} overrides={cue.look ?? {}} onClear={clearSceneLook} />
+                        }
+                      />
                     </>
                   );
                 })()}
@@ -1252,14 +1303,20 @@ export default function ClipEditorView() {
       {loaded && range && full && spec && (
         <footer className="ce-transport">
           <div className="ce-transport-row">
-            <button className="btn btn-mini ce-play" disabled={(!rendered && !loaded?.arrangement) || (busy && renderDone)} onClick={() => (playing ? stopAudio() : play())}>{playing ? '❚❚' : '▶'}</button>
+            <PreviewTransport playing={playing} disabled={(!rendered && !loaded.arrangement) || (busy && renderDone) || storyboardsOpen || spanOpen}
+              toggle={playing ? stopAudio : play} />
             <select aria-label="Visualizer preview resolution" title="Visualizer resolution during editing. Waveforms and output settings stay unchanged." value={resolution}
               onChange={e=>setResolution(Number(e.target.value) as 270|360|540)}>
               <option value="270">Viz · 270p</option>
               <option value="360">Viz · 360p</option>
               <option value="540">Viz · 540p</option>
             </select>
-            <TransportClock clock={clock} start={range.startSec} duration={clipDur} />
+            <TransportClock grid={loaded.routine} clock={clock} start={range.startSec} duration={clipDur} />
+            <label className="ce-snap" title="Snap scene flags and new scenes. Hold Option or Alt while dragging to move freely.">
+              SNAP <select value={snap} onChange={(e) => setSnap(Number(e.target.value) as SnapBeats)}>
+                <option value={0}>Off</option><option value={1}>Beat</option><option value={4}>Bar</option><option value={16}>16 beats</option>
+              </select>
+            </label>
             <button className="btn btn-mini" onClick={() => update({ range: { startSec: Math.min(clock.read(), range.endSec - 2), endSec: range.endSec } })} title="Clip starts at the playhead">IN ⇤</button>
             <button className="btn btn-mini" onClick={() => update({ range: { startSec: range.startSec, endSec: Math.max(clock.read(), range.startSec + 2) } })} title="Clip ends at the playhead">⇥ OUT</button>
             {rendered && !renderDone && <span className="ce-muted">rendering {pct}% · preview ready to {fmt(Math.max(0, readyUntil - range.startSec))}</span>}
@@ -1273,13 +1330,15 @@ export default function ClipEditorView() {
             clock={clock}
             notes={notes}
             metric={rendered || loaded?.arrangement ? metric : null}
+            playing={playing}
             readyUntil={renderDone ? null : readyUntil}
             cues={sortedCues}
             crossfadeSec={spec.viz.crossfadeSec}
             selectedCue={selectedCue}
             onSeek={(t) => { if (playing) stopAudio(); setPreviewT(t); }}
             onRange={(r) => update({ range: r })}
-            onCueMove={(i, at) => patchCue(i, { atSec: at })}
+            snap={snap}
+            onCueMove={moveCue}
             onCueSelect={(i) => { if (i !== null) openScene(i); else setSelectedCue(null); }}
           />
         </footer>

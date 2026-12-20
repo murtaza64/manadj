@@ -13,6 +13,7 @@ import type { PlannedRoutine, RoutineDeck } from '../sets/routinePlan';
 import { DECK_COLORS } from '../theme/deckColors';
 import { ROUTINE_ACCENT } from '../theme/routineColor';
 import { CRUST, DANGER, FONT_MONO, OVERLAY0, PLAYHEAD, SUBTEXT0, SURFACE0, TEXT, VOID } from '../theme/tokens';
+import { beatLabel, mixBeat, type SnapBeats } from './clipGrid';
 import type { ClipMetric } from './clipMetric';
 import { holdSpan, transitionBadge, type VizCue } from './clipSpec';
 import { EXPORT_PRESETS } from './offlineVisualizer';
@@ -24,6 +25,7 @@ interface Props {
   range: { startSec: number; endSec: number };
   clock: ClipClock;
   notes: ClipNote[];
+  playing: boolean;
   metric: ClipMetric | null;
   /** Progressive render: mix second rendered so far (null = complete). */
   readyUntil?: number | null;
@@ -34,11 +36,12 @@ interface Props {
   selectedCue: number | null;
   onSeek: (t: number) => void;
   onRange: (range: { startSec: number; endSec: number }) => void;
-  onCueMove: (index: number, atSec: number) => void;
+  snap: SnapBeats;
+  onCueMove: (index: number, atSec: number, free: boolean) => void;
   onCueSelect: (index: number | null) => void;
 }
 
-const RULER_H = 18;
+const RULER_H = 36;
 const FLAG_H = 26;
 const LANE_H = 16;
 const PAD_X = 12;
@@ -58,7 +61,7 @@ export function ClipTimeline(props: Props) {
   useEffect(() => { propsRef.current = props; });
   const decks = sceneDecks(props.routine);
   const height = RULER_H + FLAG_H + decks.length * (LANE_H + 4) + 14;
-  const dragRef = useRef<{ kind: 'in' | 'out' | 'cue' | 'seek'; cue?: number } | null>(null);
+  const dragRef = useRef<{ kind: 'in' | 'out' | 'cue' | 'seek'; cue?: number; startX?: number; at?: number } | null>(null);
   // Visible window (null = the whole source).
   const [view, setView] = useState<{ startSec: number; endSec: number } | null>(null);
   const viewRef = useRef(view);
@@ -89,10 +92,13 @@ export function ClipTimeline(props: Props) {
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
+    let previous = props.clock.read();
     const tick = (follow = true) => {
       const t = props.clock.read();
       const v = viewRef.current;
-      if (follow && v && (t > v.endSec || t < v.startSec)) {
+      const wasVisible = v && previous >= v.startSec && previous <= v.endSec;
+      previous = t;
+      if (follow && (!propsRef.current.playing || wasVisible) && v && (t > v.endSec || t < v.startSec)) {
         const span = v.endSec - v.startSec;
         setView(clampView({startSec:t-span*.1,endSec:t+span*.9}));
       }
@@ -106,21 +112,38 @@ export function ClipTimeline(props: Props) {
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
+    let axis: 'pan' | 'zoom' = 'pan';
+    let lastWheel = -Infinity;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
-      const { full } = propsRef.current;
+      const width = Math.max(1, canvas.clientWidth - PAD_X * 2);
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? width : 1;
+      const dx = e.deltaX * unit;
+      const dy = e.deltaY * unit;
+      // A trackpad swipe often ends with diagonal momentum. Keep its axis
+      // until the gesture ends so a stray vertical delta cannot zoom it.
+      if (e.ctrlKey || e.metaKey) axis = 'zoom';
+      else if (e.shiftKey) axis = 'pan';
+      else if (e.timeStamp - lastWheel > 140) axis = Math.abs(dx) > Math.abs(dy) ? 'pan' : 'zoom';
+      lastWheel = e.timeStamp;
+      const full = propsRef.current.full;
       const v = viewRef.current ?? full;
       const span = v.endSec - v.startSec;
-      const w = canvas.clientWidth;
-      const pan = e.shiftKey ? e.deltaY || e.deltaX : Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : 0;
-      if (pan) {
-        setView(clampView({ startSec: v.startSec + (pan / w) * span, endSec: v.endSec + (pan / w) * span }));
-        return;
+      let next;
+      if (axis === 'pan') {
+        const delta = (e.shiftKey ? dx || dy : dx) * span / width;
+        if (!delta) return;
+        next = clampView({ startSec: v.startSec + delta, endSec: v.endSec + delta }, full);
+      } else {
+        const frac = Math.max(0, Math.min(1, (e.clientX - canvas.getBoundingClientRect().left - PAD_X) / width));
+        const scale = Math.exp(dy * (e.ctrlKey || e.metaKey ? 0.01 : 0.002));
+        const size = Math.max(MIN_VIEW_SEC, Math.min(full.endSec - full.startSec, span * scale));
+        const startSec = v.startSec + frac * (span - size);
+        next = clampView({ startSec, endSec: startSec + size }, full);
       }
-      const rect = canvas.getBoundingClientRect();
-      const k = Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.002));
-      const at = v.startSec + ((e.clientX - rect.left - PAD_X) / (w - PAD_X * 2)) * span;
-      setView(clampView({ startSec: at - (at - v.startSec) * k, endSec: at + (v.endSec - at) * k }));
+      // More than one wheel event can arrive before React commits.
+      viewRef.current = next;
+      setView(next);
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
@@ -153,9 +176,9 @@ export function ClipTimeline(props: Props) {
     const s0 = full.startSec + Math.ceil((v.startSec - full.startSec) / step) * step;
     for (let s = s0; s <= v.endSec; s += step) {
       const x = Math.round(xOf(s));
-      ctx.fillRect(x, RULER_H - 6, 1, 6);
+      ctx.fillRect(x, 12, 1, 6);
       const rel = s - full.startSec;
-      ctx.fillText(`${Math.floor(rel / 60)}:${String(Math.round(rel % 60)).padStart(2, '0')}`, x + 3, RULER_H / 2);
+      ctx.fillText(`${Math.floor(rel / 60)}:${String(Math.round(rel % 60)).padStart(2, '0')}`, x + 3, 8);
     }
     // Deck presence lanes
     const lanesY = RULER_H + FLAG_H;
@@ -185,6 +208,24 @@ export function ClipTimeline(props: Props) {
     ctx.beginPath();
     ctx.rect(PAD_X - 6, 0, w - PAD_X * 2 + 12, height);
     ctx.clip();
+    // One-based bars and beats share the snap origin, even after a trim.
+    const beatWidth = routine.secPerBeat * pxPerSec;
+    if (beatWidth > 0) {
+      const stride = (minWidth: number) => 2 ** Math.max(0, Math.ceil(Math.log2(minWidth / beatWidth)));
+      const tick = stride(6);
+      const label = stride(62);
+      const first = Math.ceil(mixBeat(routine, v.startSec) / tick) * tick;
+      for (let beat = first; beat <= mixBeat(routine, v.endSec); beat += tick) {
+        const x = Math.round(xOf(routine.beatOriginMixSec + beat * routine.secPerBeat));
+        const major = beat % 4 === 0;
+        ctx.fillStyle = major ? ROUTINE_ACCENT : SUBTEXT0;
+        if (beat % label === 0) ctx.fillText(beatLabel(beat), x + 3, 26);
+        ctx.fillRect(x, major ? 20 : 30, 1, major ? 16 : 6);
+        ctx.globalAlpha = props.snap && beat % props.snap === 0 ? 0.32 : 0.11;
+        ctx.fillRect(x, lanesY, 1, lanesBottom - lanesY);
+        ctx.globalAlpha = 1;
+      }
+    }
     // Hypermeter: dominant 16-bar phrases (faint), drops (danger)
     for (const e of metric?.events ?? []) {
       const x = Math.round(xOf(e.t));
@@ -295,7 +336,7 @@ export function ClipTimeline(props: Props) {
     }
   }, [width, height, view, props.routine, props.full.startSec, props.full.endSec,
     props.range.startSec, props.range.endSec, props.metric, props.cues, props.selectedCue,
-    props.crossfadeSec, props.readyUntil]);
+    props.snap, props.crossfadeSec, props.readyUntil]);
 
   const hit = (x: number, y: number) => {
     const canvas = canvasRef.current!;
@@ -322,9 +363,12 @@ export function ClipTimeline(props: Props) {
     const p = propsRef.current;
     const sec = Math.max(p.full.startSec, Math.min(p.full.endSec, secOf(x)));
     if (phase === 'down') {
+      canvas.focus({ preventScroll: true });
       canvas.setPointerCapture(e.pointerId);
       const h = hit(x, y);
-      dragRef.current = h;
+      dragRef.current = h.kind === 'cue'
+        ? { ...h, startX: x, at: p.cues[h.cue].atSec }
+        : h;
       if (h.kind === 'cue') p.onCueSelect(h.cue ?? null);
       if (h.kind === 'seek') p.onSeek(Math.max(p.range.startSec, Math.min(p.range.endSec, sec)));
       return;
@@ -341,7 +385,12 @@ export function ClipTimeline(props: Props) {
     }
     if (d.kind === 'in') p.onRange({ startSec: Math.min(sec, p.range.endSec - 2), endSec: p.range.endSec });
     else if (d.kind === 'out') p.onRange({ startSec: p.range.startSec, endSec: Math.max(sec, p.range.startSec + 2) });
-    else if (d.kind === 'cue' && d.cue !== undefined && d.cue > 0) p.onCueMove(d.cue, Math.max(0.1, sec - p.range.startSec));
+    else if (d.kind === 'cue' && d.cue && d.at !== undefined && d.startX !== undefined) {
+      // Drag by the delta, not the absolute pointer time inside the label.
+      if (Math.abs(x - d.startX) >= 2 || p.cues[d.cue]?.atSec !== d.at) {
+        p.onCueMove(d.cue, d.at + secOf(x) - secOf(d.startX), e.altKey);
+      }
+    }
     else if (d.kind === 'seek') p.onSeek(Math.max(p.range.startSec, Math.min(p.range.endSec, sec)));
   };
 
@@ -352,12 +401,15 @@ export function ClipTimeline(props: Props) {
     <canvas
       ref={canvasRef}
       className="ce-timeline"
+      tabIndex={0}
+      aria-label="Scene timeline, mix time and bar.beat"
       style={{ height }}
       onPointerDown={(e) => onPointer(e, 'down')}
       onPointerMove={(e) => onPointer(e, 'move')}
       onPointerUp={(e) => onPointer(e, 'up')}
+      onLostPointerCapture={() => { dragRef.current = null; }}
       onDoubleClick={() => setView(null)}
-      title="wheel / pinch: zoom · shift+wheel: pan · double-click: show all"
+      title="Mix time · bar.beat · Alt/Option-drag for free placement · wheel / pinch: zoom · shift+wheel: pan · double-click: show all"
     />
     {props.notes.length>0 && <div className="ce-note-rail" style={{marginInline:PAD_X}}>
       {props.notes.map(n=>{

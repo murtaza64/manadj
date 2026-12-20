@@ -7,6 +7,7 @@ import type { ReactNode } from 'react';
 import type { ClipLook, WaveComposite, WavePalette } from './clipSpec';
 import { paletteColors } from './routineVideoScene';
 import { DECK_COLORS } from '../theme/deckColors';
+import { LayerIcon } from './LayerIcons';
 import { LOOK_PRESETS } from './lookOptions';
 
 const PALETTES: WavePalette[] = ['deck', 'style', 'neon', 'fire', 'ice', 'mono'];
@@ -70,7 +71,12 @@ function paletteSwatch(p: WavePalette): string {
   return `linear-gradient(90deg, ${c.join(', ')})`;
 }
 
+export type LookSection = 'Styles' | 'Decks' | 'Waveform' | 'Type & controls' | 'Light' | 'Motion' | 'Overlays' | 'Text';
+const sectionNames: Partial<Record<LookSection, string>> = {
+  Light: 'Lighting', Decks: 'Waveforms', Waveform: 'Waveform style',
+};
 interface Props {
+  sections?: readonly LookSection[];
   look: ClipLook;
   onChange: (patch: Partial<ClipLook>) => void;
   /** Scene scope: the fields this scene changes. */
@@ -81,29 +87,44 @@ interface Props {
   children?: ReactNode;
 }
 
-export function LookControls({ look, onChange, overrides, onClear, onCaption, children }: Props) {
+export function LookControls({ sections, look, onChange, overrides, onClear, onCaption, children }: Props) {
+  const groups = sections ? [
+    { name: 'Track information', items: OVERLAYS.slice(0, 3) },
+    { name: 'Mixer & timing', items: OVERLAYS.slice(3, 9) },
+    { name: 'Branding & frame', items: OVERLAYS.slice(9) },
+  ] : [{ name: '', items: OVERLAYS }];
   const has = (...keys: (keyof ClipLook)[]) => !!overrides && keys.some((k) => k in overrides);
   const ovr = (...keys: (keyof ClipLook)[]) => (has(...keys) ? ' lk-ovr' : '');
   const ovrX = (...keys: (keyof ClipLook)[]) => (has(...keys) && onClear
-    ? <button className="lk-ovr-x" title="Clear this scene's change (inherit)" onClick={(e) => { e.preventDefault(); e.stopPropagation(); onClear(keys); }}>×</button>
+    ? <button className="lk-ovr-x" aria-label={`Inherit ${keys.join(', ')}`} title="Clear this scene's change (inherit)" onClick={(e) => { e.preventDefault(); e.stopPropagation(); onClear(keys); }}>×</button>
     : null);
   const count = (keys: (keyof ClipLook)[]) => (overrides ? keys.filter((k) => k in overrides).length : 0);
   /** Card: a titled group; in scene scope the title counts this scene's changes. */
-  const card = (title: string, keys: (keyof ClipLook)[], content: ReactNode, cls = '') => (
+  const card = (title: LookSection, keys: (keyof ClipLook)[], content: ReactNode, cls = '') => !sections || sections.includes(title) ? (
     <section className={`lk-card ${cls}`}>
-      <h5>{title}{count(keys) > 0 && <span className="lk-count">{count(keys)}</span>}</h5>
+      <h5>{sections ? sectionNames[title] ?? title : title}{count(keys) > 0 && <span className="lk-count">{count(keys)}</span>}</h5>
       {content}
     </section>
-  );
+  ) : null;
   /** Labelled segmented control. */
   const seg = <K extends keyof ClipLook>(key: K, label: string, options: readonly { id: ClipLook[K]; label: ReactNode; title?: string }[]) => (
     <div className={`lk-row${ovr(key)}`}>
       <span className="lk-label">{label}{ovrX(key)}</span>
-      <div className={`lk-seg${options.length > 4 ? ' lk-seg-grid' : ''}`}>
+      {sections && (key === 'deckLayout' || key === 'deckView') ? (
+        <div className="layer-options" role="group" aria-label={label}>
+          {options.map(o => (
+            <button key={String(o.id)} title={o.title} aria-pressed={look[key] === o.id}
+              onClick={() => onChange({ [key]: o.id } as Partial<ClipLook>)}>
+              <LayerIcon id={o.id as ClipLook['deckLayout'] | ClipLook['deckView']} />
+              {o.id === 'none' ? 'Viz only' : o.label}
+            </button>
+          ))}
+        </div>
+      ) : <div className={`lk-seg${options.length > 4 ? ' lk-seg-grid' : ''}`}>
         {options.map((o) => (
           <button key={String(o.id)} title={o.title} className={look[key] === o.id ? 'on' : ''} onClick={() => onChange({ [key]: o.id } as Partial<ClipLook>)}>{o.label}</button>
         ))}
-      </div>
+      </div>}
     </div>
   );
   const slider = ([k, label, min, max, step]: [NumKey, string, number, number, number]) => {
@@ -113,26 +134,26 @@ export function LookControls({ look, onChange, overrides, onClear, onCaption, ch
         <span className="lk-label">{label}{ovrX(k)}</span>
         <input type="range" min={min} max={max} step={step} value={look[k]} style={{ ['--p' as string]: `${pct}%` }}
           onChange={(e) => onChange({ [k]: Number(e.target.value) } as Partial<ClipLook>)} />
-        <span className="lk-val">{look[k].toFixed(k === 'waveZoomSec' ? 1 : 2)}</span>
+        <span className="lk-val">{sections && k !== 'waveZoomSec' ? Math.round(look[k] * 100) + '%' : look[k].toFixed(k === 'waveZoomSec' ? 1 : 2)}</span>
       </label>
     );
   };
   const opt = <T extends string>(ids: readonly T[]) => ids.map((id) => ({ id, label: cap(id) }));
   return (
     <div className="lk">
-      <section className="lk-styles">
+      {(!sections || sections.includes('Styles')) && <section className="lk-styles">
         <span className="lk-label">Styles</span>
         <div className="lk-chips">
           {LOOK_PRESETS.map((p) => <button key={p.id} title={p.title} onClick={() => onChange(p.look)}>{p.label}</button>)}
         </div>
-      </section>
+      </section>}
       <div className="lk-cols">
         <div className="lk-col">
           {card('Decks', ['deckLayout', 'stackAlignment', 'deckView', 'laneFrame', 'deckVisibility'], <>
+            {seg('deckView', 'View', VIEWS.map((id) => ({ id, label: id === 'none' ? 'Viz' : cap(id), title: id === 'none' ? 'Visualizer only (lower third)' : undefined })))}
             {seg('deckLayout', 'Layout', opt(LAYOUTS))}
             {(look.deckLayout === 'stack' && look.composite !== 'stage' && look.deckView !== 'none' || has('stackAlignment'))
               && seg('stackAlignment', 'Stack align', opt(STACK_ALIGNMENTS))}
-            {seg('deckView', 'View', VIEWS.map((id) => ({ id, label: id === 'none' ? 'Viz' : cap(id), title: id === 'none' ? 'Visualizer only (lower third)' : undefined })))}
             {seg('laneFrame', 'Lanes', [{ id: 'bare', label: 'Full-bleed' }, { id: 'cards', label: 'Cards' }])}
             {seg('deckVisibility', 'Show', [{ id: 'audible', label: 'Audible' }, { id: 'all', label: 'All decks' }])}
           </>)}
@@ -180,13 +201,19 @@ export function LookControls({ look, onChange, overrides, onClear, onCaption, ch
             {RESPONSE_SLIDERS.map(slider)}
           </>)}
           {card('Overlays', [...OVERLAYS.map(([k]) => k), 'infoShade'], <>
-            <div className="lk-toggles">
-              {OVERLAYS.map(([k, label]) => (
-                <button key={k} className={`lk-toggle${look[k] ? ' on' : ''}${ovr(k)}`} onClick={() => onChange({ [k]: !look[k] } as Partial<ClipLook>)}>
-                  {label}{ovrX(k)}
-                </button>
+            {groups.map(group => <div key={group.name}>
+              {group.name && <h6 className="layer-subtitle">{group.name}</h6>}
+              <div className="lk-toggles">
+              {group.items.map(([k, label]) => (
+                <div className="lk-toggle-wrap" key={k}>
+                  <button aria-pressed={look[k]} className={`lk-toggle${look[k] ? ' on' : ''}${ovr(k)}`} onClick={() => onChange({ [k]: !look[k] } as Partial<ClipLook>)}>
+                    {sections && k === 'showTitles' ? 'Track names' : label}
+                  </button>
+                  {ovrX(k)}
+                </div>
               ))}
-            </div>
+              </div>
+            </div>)}
             {slider(['infoShade', 'Info scrim', 0, 1, 0.05])}
           </>)}
           {card('Text', ['accent', 'caption'], <>

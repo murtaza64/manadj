@@ -1446,7 +1446,11 @@ function drawLaneBursts(
     }
     // Label pop (Beat FX labels live on the wave already; with the ticker
     // on, the pill row says it instead).
-    if (a.kind === 'fx' || a.kind === 'fxOff' || (scene.look ?? DEFAULT_LOOK).showTicker) { ctx.restore(); continue; }
+    if (a.kind === 'fx' || a.kind === 'fxOff' || (scene.look ?? DEFAULT_LOOK).showTicker
+      || scene.look?.hiddenBurstLabels?.includes(a.label)) {
+      ctx.restore();
+      continue;
+    }
     const pop = 1 + 0.5 * (1 - easeOut(Math.min(1, k * 3)));
     ctx.font = font(Math.round(44 * pop), true);
     ctx.textAlign = 'center';

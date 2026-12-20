@@ -99,6 +99,8 @@ export interface ClipLook {
   /** 0..1 — the waveforms themselves breathe with the HUD pulse (swell + glow). */
   wavePulse: number;
   showTicker: boolean;
+  /** Suppress selected waveform labels while retaining their action effects. */
+  hiddenBurstLabels?: string[];
   /** The dormant Beat FX selector strip (off: FX show on their target wave only). */
   showFxPanel: boolean;
   showKnobs: boolean;

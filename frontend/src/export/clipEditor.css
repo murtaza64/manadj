@@ -366,3 +366,52 @@
 .ce-wide .ce-scene .ce-thumb { width: 96px; height: 54px; }
 .ce-wide .ce-scene-viz { grid-template-columns: 160px minmax(0, 1fr); }
 .ce-wide .ce-thumb.ce-thumb-lg { width: 160px; height: 90px; }
+
+/* Keep scene selection and preset auditioning available on every inspector tab. */
+.ce-body:has(.ce-rail) {
+  grid-template-columns: minmax(0, 1fr) clamp(230px, 19vw, 310px) minmax(360px, min(42vw, 620px)) auto;
+}
+.ce-body.ce-body-nopicker:has(.ce-rail) {
+  grid-template-columns: minmax(0, 1fr) clamp(230px, 19vw, 310px) minmax(360px, min(42vw, 620px));
+}
+.ce-stage { min-width: 0; }
+.ce-preview { max-width: 100%; object-fit: contain; }
+.ce-inspector { min-width: 0; }
+.ce-rail { display: flex; flex-direction: column; min-height: 0; background: var(--ce-panel); padding-bottom: 6px; gap: 6px; }
+.ce-rail-heading { padding: 10px 10px 6px; font-size: 11px; font-weight: 700; letter-spacing: .12em; color: var(--ce-dim); }
+.ce-rail-heading span { color: var(--accent); }
+.ce-rail .ce-scenes { max-height: none; min-height: 0; flex: 1; gap: 0; }
+.ce-rail .ce-scene { grid-template-columns: auto minmax(0, 1fr) 20px; cursor: default; background: transparent; border: 0; padding: 6px; gap: 5px; }
+.ce-rail .ce-thumb { cursor: pointer; padding: 0; }
+.ce-rail-time { display: flex; align-items: center; width: 100%; min-width: 0; white-space: nowrap; gap: 4px; background: none; border: 0; padding: 0 2px 3px; font: inherit; font-size: 11px; color: var(--subtext1); cursor: pointer; font-variant-numeric: tabular-nums; }
+.ce-rail-time b { color: var(--text); }
+.ce-scene-now .ce-rail-time b { color: var(--routine-accent); }
+.ce-rail-time span { margin-left: auto; font-size: 10px; color: var(--ce-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ce-rail-preset { display: flex; gap: 2px; align-items: center; }
+.ce-rail-preset select { flex: 1; width: 0; min-width: 0; height: 24px; font-size: 12px; text-overflow: ellipsis; }
+.ce-beat-clock { color: var(--routine-accent); font-variant-numeric: tabular-nums; min-width: 14ch; }
+.ce-snap { display: flex; align-items: center; gap: 6px; color: var(--ce-dim); font-size: 11px; }
+.ce-transport-row { flex-wrap: wrap; }
+@media (max-width: 1060px) {
+  .ce-body:has(.ce-rail) { gap: 5px; padding-inline: 5px; }
+  .ce-body:has(.ce-rail) .ce-picker { position: absolute; right: 0; top: 80px; bottom: 8px; z-index: 3; background: var(--ce-bg); }
+  .ce-tabs { flex-wrap: wrap; }
+}
+
+/* Selection follows the edit target. The playhead moves independently. */
+.ce-rail .ce-scene:hover { background: #ffffff08; }
+.ce-rail .ce-scene-selected { background: #ffffff10; }
+.ce-rail .ce-thumb, .ce-rail .ce-rail-preset :is(select,button) {
+  border: 0; border-radius: 0; box-shadow: none; background-color: transparent; cursor: pointer;
+}
+.ce-rail .ce-rail-preset select { padding-inline: 2px; color: var(--text); }
+.ce-rail .ce-rail-preset button { color: var(--ce-dim); }
+.ce-rail .ce-rail-preset :is(select,button):hover, .ce-rail-time:hover { color: var(--routine-accent); }
+.ce-rail :focus-visible, .ce-inspector :focus-visible { outline: 1px solid var(--routine-accent); outline-offset: -1px; }
+.ce-inspector, .ce-inspector *, .ce-rail * { border-radius: 0 !important; }
+.lk-toggle-wrap { display: flex; min-width: 0; }
+.lk-toggle-wrap .lk-toggle { flex: 1; }
+.ce-rail .ce-open { padding: 0; border: 0; background: transparent; }
+.ce-rail .ce-thumb { background-size: contain; display: grid; place-items: center; color: var(--ce-dim); }
+.ce-rail.ce-wide .ce-thumb { width: 76px; height: 43px; }
+.ce-rail-preset button { padding: 0 3px; font-size: 11px; }
