@@ -67,7 +67,8 @@ const listeners = new Set<() => void>();
 
 export function getJogCalibration(profile?: JogProfile): JogCalibration {
   if (profile === 'grv6') return grv6Calibration;
-  if (profile === 'ddj-sb3') return SB3_JOG_CALIBRATION;
+  // SB2 uses the same offset-64 streams. Start with the SB3 calibration until measured.
+  if (profile === 'ddj-sb2' || profile === 'ddj-sb3') return SB3_JOG_CALIBRATION;
   return DEFAULT_JOG_CALIBRATION;
 }
 

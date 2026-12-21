@@ -135,6 +135,8 @@ export interface DeckFeedback {
    * equals `beats`, so off-ladder lengths (and no loop) show all dark.
    */
   loopPads: readonly LoopPadLamp[];
+  /** Lit for any engaged loop, regardless of length. */
+  loopActive?: readonly LedAddress[];
   /**
    * LOOP pad mode, shifted page. Only the BOUND pads appear (the Inpulse
    * binds 1-3 and 5); unbound pads are never written and stay dark.
@@ -212,6 +214,8 @@ export interface MappingFeedback {
 export interface Mapping {
   /** Case-sensitive substring matched against the MIDI input port's name. */
   portNameMatch: string;
+  /** Request initial hardware positions once per connected output. */
+  connectMessage?: readonly [number, number, number];
   bindings: readonly Binding[];
   /** LED Feedback addresses; absent = no (mapped) lights on the device. */
   feedback?: MappingFeedback;

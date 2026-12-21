@@ -6,6 +6,7 @@
 import type { Mapping } from '../mapping';
 import { INPULSE_300_MK2 } from './inpulse300mk2';
 import { DDJ_GRV6 } from './ddjGrv6';
+import { DDJ_SB2 } from './ddjSb2';
 import { DDJ_SB3 } from './ddjSb3';
 
 export interface ControllerModel {
@@ -17,6 +18,7 @@ export interface ControllerModel {
 export const CONTROLLER_MODELS: readonly ControllerModel[] = [
   { name: 'Hercules DJControl Inpulse 300 MK2', mapping: INPULSE_300_MK2 },
   { name: 'AlphaTheta DDJ-GRV6', mapping: DDJ_GRV6 },
+  { name: 'Pioneer DJ DDJ-SB2', mapping: DDJ_SB2 },
   { name: 'Pioneer DJ DDJ-SB3', mapping: DDJ_SB3 },
 ];
 

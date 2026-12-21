@@ -426,10 +426,11 @@ it('groups sections, hides empty groups and maps old section deep links to their
   expect(host.querySelector('#settings-section-jog')).not.toBeNull();
   // Jog calibration is GRV6-only; the other known controllers say so.
   const rows = [...host.querySelectorAll('.settings-controller-row')].map((n) => n.textContent);
-  expect(rows).toHaveLength(3);
+  expect(rows).toHaveLength(4);
   expect(rows[0]).toContain('DDJ-GRV6');
-  expect(rows[1]).toContain('Fixed factory calibration');
-  expect(rows[2]).toContain('No jog calibration needed');
+  expect(rows[1]).toContain('DDJ-SB2');
+  expect(rows[2]).toContain('Fixed factory calibration');
+  expect(rows[3]).toContain('No jog calibration needed');
   expect(host.textContent).toContain('Applies to the DDJ-GRV6 only');
 });
 

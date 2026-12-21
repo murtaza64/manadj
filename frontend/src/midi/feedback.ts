@@ -296,6 +296,7 @@ function deckAddresses(deck: DeckFeedback): readonly LedAddress[] {
     ...(deck.slipMode ? [deck.slipMode] : []),
     ...(deck.vinylMode ? [deck.vinylMode] : []),
     ...(deck.keyLockShifted ? [deck.keyLockShifted] : []),
+    ...(deck.loopActive ?? []),
     ...deck.loopPads,
     ...deck.loopPadsShifted,
     ...(deck.stemPads ?? []),
@@ -345,6 +346,7 @@ export function encodeDeckLeds(
     // active loop's length equals the pad's preset — no loop or an
     // off-ladder length lights nothing. Unbound shifted pads aren't in
     // the mapping and are never written.
+    ...(addresses.loopActive ?? []).map(address => encodeLed(address, states.loopBeats !== null)),
     ...[...addresses.loopPads, ...addresses.loopPadsShifted].map((pad) =>
       encodeLed(pad, states.loopBeats === pad.beats)
     ),

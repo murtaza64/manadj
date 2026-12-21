@@ -92,6 +92,13 @@ export function attachMidiController({
     const mapping = mappings.find((m) => (output.name ?? '').includes(m.portNameMatch));
     if (!mapping) return;
 
+    if (mapping.connectMessage) {
+      try {
+        output.send([...mapping.connectMessage]);
+      } catch (error) {
+        console.warn('MIDI initial position request failed', error);
+      }
+    }
     controllerOutputAttached(output.id, {
       mapping,
       send: (message) => output.send([...message]),

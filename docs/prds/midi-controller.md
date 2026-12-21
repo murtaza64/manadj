@@ -74,3 +74,8 @@ A MIDI Controller layer: plug in the Inpulse 300 MK2 and its jogs, pads, transpo
 - Design session recorded in glossary edits on jj change `midi-controller: grill (docs)`: Nudge widened, Controller and Mapping defined.
 - The Inpulse's exact MIDI implementation (note/CC numbers, 14-bit pairs, SHIFT behavior, jog tick format) is established empirically against the device during implementation; the mapping file is the single place that knowledge lives.
 - Follow-ups noted during design, in likely priority order: soft takeover on pitch faders, MIDI output for pad/transport LEDs, scratch, loops.
+
+## Pioneer DDJ-SB2
+
+[Controller mapping and hardware checklist](../controllers/ddj-sb2.md).
+Port: never (desktop Web MIDI bridge and desktop mixer controls only).

@@ -14,6 +14,12 @@ const CONTROLLERS = [
     calibration: 'adjustable',
   },
   {
+    id: 'ddj-sb2',
+    name: 'Pioneer DDJ-SB2',
+    portNameMatch: 'DDJ-SB2',
+    calibration: 'Fixed jog response · hardware check pending.',
+  },
+  {
     id: 'ddj-sb3',
     name: 'Pioneer DDJ-SB3',
     portNameMatch: 'DDJ-SB3',

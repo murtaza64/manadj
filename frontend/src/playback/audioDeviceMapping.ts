@@ -11,7 +11,7 @@ export interface AudioRouteDefaults {
  * routes stays null and callers must require an explicit output pair.
  */
 export interface AudioDeviceMapping {
-  model: 'inpulse-300-mk2' | 'ddj-grv6' | 'ddj-sb3';
+  model: 'inpulse-300-mk2' | 'ddj-grv6' | 'ddj-sb2' | 'ddj-sb3';
   matches: readonly string[];
   routes: AudioRouteDefaults | null;
   verification: 'verified' | 'required';
@@ -32,6 +32,12 @@ const AUDIO_DEVICE_MAPPINGS: readonly AudioDeviceMapping[] = [
     matches: ['ddj-grv6'],
     // Physical output order remains deliberately absent until the hardware
     // walkthrough records it. MIDI documentation is not an audio authority.
+    routes: null,
+    verification: 'required',
+  },
+  {
+    model: 'ddj-sb2',
+    matches: ['ddj-sb2'],
     routes: null,
     verification: 'required',
   },
