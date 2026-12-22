@@ -100,13 +100,16 @@ def test_release_generates_and_packages_offline_help(tmp_path, monkeypatch):
         assert (manual / name).is_file(), name
     for name in ("UbuntuMono-Regular.ttf", "UbuntuMono-Bold.ttf", "UFL.txt"):
         assert (manual / "assets" / "fonts" / name).is_file()
-    # Encoded inputs stay out of the app; decoded excerpts survive packaging.
+    # Workshop excerpts stay on the public site but never ship in the app
+    # (rc.14): no encoded inputs, no decoded MP3s, a plain note instead of
+    # players. The site build still decodes them for the website.
+    assert not list(manual.rglob("*.mp3"))
+    workshop = (manual / "media/workshops/2026-11-26/index.html").read_text()
+    assert "<audio" not in workshop
+    assert "manadj.murt.dev/media/workshops/2026-11-26/" in workshop
     audio_manifest = json.loads((ROOT / "site/workshop-audio/2026-11-26/manifest.json").read_text())
-    import hashlib
-    for name, entry in audio_manifest.items():
-        audio = (manual / "media/workshops/2026-11-26" / name).read_bytes()
-        assert len(audio) == entry["bytes"]
-        assert hashlib.sha256(audio).hexdigest() == entry["sha256"]
+    for name in audio_manifest:
+        assert (site / "media/workshops/2026-11-26" / name).is_file()
     assert not (manual / "workshop-audio").exists()
     assert not (manual / "content").exists()
     assert not (manual / "templates").exists()

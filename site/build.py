@@ -275,6 +275,29 @@ def replace_deployable(source: Path, destination: Path, site: Path, *, app_help:
     if destination.exists():
         shutil.rmtree(destination)
     copy_deployable(source, destination)
+    if app_help:
+        strip_workshop_audio(destination)
+
+
+SITE_URL = "https://manadj.murt.dev"
+_LISTEN_BLOCK = re.compile(r'<div class="dj-listen">.*?</div>', re.S)
+
+
+def strip_workshop_audio(manual: Path) -> None:
+    """The in-app manual ships no workshop excerpts (rc.14): drop the decoded
+    MP3s and swap each listen block for a plain note pointing at the public
+    site, where the excerpts stay. The site build itself is untouched."""
+    workshops = manual / "media" / "workshops"
+    if not workshops.is_dir():
+        return
+    for mp3 in workshops.rglob("*.mp3"):
+        mp3.unlink()
+    for page in workshops.rglob("*.html"):
+        rel = page.parent.relative_to(manual).as_posix()
+        note = ('<p class="dj-listen-note">Audio excerpts are not bundled with the app. '
+                f'Listen on the website: {SITE_URL}/{rel}/</p>')
+        html = page.read_text(encoding="utf-8")
+        page.write_text(_LISTEN_BLOCK.sub(note, html), encoding="utf-8")
 
 
 def render_pages(site: Path = SITE) -> dict[str, str]:
