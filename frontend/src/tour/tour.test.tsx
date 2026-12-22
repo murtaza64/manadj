@@ -6,7 +6,7 @@ import { visibleSteps } from './anchors';
 import { TourOverlay } from './TourOverlay';
 import { TourController } from './TourController';
 import { HelpViewer } from '../help/HelpViewer';
-import { closeHelp, isHelpOpen, openHelp } from '../help/helpStore';
+import { closeHelp, isHelpOpen } from '../help/helpStore';
 import type { TourSection } from './steps';
 import { TOUR_SECTIONS } from './steps';
 import {
@@ -19,6 +19,7 @@ import {
   resetTourProgress,
   setLibrarySubview,
   setTourArea,
+  requestTour,
   skipAllTours,
 } from './tourState';
 
@@ -237,6 +238,7 @@ describe('Tour Help integration', () => {
     vi.useFakeTimers();
     const section = TOUR_SECTIONS.find((s) => s.id === 'performance')!;
     section.steps.forEach((step) => addAnchor(step.anchor));
+    requestTour('performance');
     mount(<><TourController /><HelpViewer /></>);
     act(() => vi.advanceTimersByTime(250));
     clickButton('Next');
@@ -281,17 +283,16 @@ describe('Tour Help integration', () => {
     expect(popoverTitle()).toBe('Play a Track');
   });
 
-  it('defers an unseen Tour until Help closes', () => {
+  it('never starts an unseen Tour by itself; Settings replay starts it', () => {
     vi.useFakeTimers();
     addAnchor('performance.decks');
-    act(() => { openHelp(); });
-    mount(<><TourController /><HelpViewer /></>);
-    act(() => vi.advanceTimersByTime(1000));
+    setTourArea('performance');
+    mount(<TourController />);
+    act(() => vi.advanceTimersByTime(2000));
     expect(document.querySelector('.tour-overlay')).toBeNull();
-    act(() => closeHelp());
+    act(() => requestTour('performance'));
     act(() => vi.advanceTimersByTime(250));
     expect(popoverTitle()).toBe('Play a Track');
-    expect(isSectionSeen('performance')).toBe(false);
   });
 });
 

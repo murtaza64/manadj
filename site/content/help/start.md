@@ -44,12 +44,12 @@ Choose **Master** for speakers and optionally **Cue** for headphones (**Off** in
 
 ## Relaunch without wiping anything {#relaunch}
 
-Open **Settings → Help → Setup**. Each guide shows **Done**, **Skipped**, or **Not started**; **Open/Start** runs that guide on its own. **Run setup again** replays the sequence but keeps Library, accounts and settings; a previously Done guide is not demoted just because you skip its replay. **Resume setup** continues a saved first-run journey. There is no reset-to-empty-Library button. **Settings → Help → Tour → Reset tour progress** affects only the Tour, not Setup. For a specific import or Sync write after setup, use [Sync](../sync/index.html) rather than replaying the whole sequence.
+Open **Settings → Help → Setup**. Each guide shows **Done**, **Skipped**, or **Not started**; **Open/Start** runs that guide on its own. **Run setup again** replays the sequence but keeps Library, accounts and settings; a previously Done guide is not demoted just because you skip its replay. **Resume setup** continues a saved first-run journey. There is no reset-to-empty-Library button. **Settings → Help → Tour → Reset tour progress** clears seen-tour progress only, not Setup. For a specific import or Sync write after setup, use [Sync](../sync/index.html) rather than replaying the whole sequence.
 
 ## Tours {#tour}
 
-Use **? → Tours — look around** for coach marks. These point out controls without changing Library state.
+Open **Settings → Help → Tour** and pick a section for its coach marks. These point out controls without changing Library state. Tours never open by themselves.
 
 ## Tutorials {#tutorials}
 
-Use **? → Tutorials — learn by doing** for action-based lessons; the edits you make are real Library edits. Replay under **Settings → Help → Tutorials**.
+Open **Settings → Help → Tutorials** for action-based lessons; the edits you make are real Library edits. Tutorials start only from there, and Learn the decks starts from **Settings → Controller check**.

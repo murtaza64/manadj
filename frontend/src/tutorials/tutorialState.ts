@@ -23,6 +23,9 @@ try {
   }
 } catch { /* Fresh/corrupt preference: not started. */ }
 let active: TutorialId | null = null;
+// Lessons opened (from Settings) during this app run. Only these resume on
+// returning to their area — a fresh launch never reopens a lesson by itself.
+const openedThisRun = new Set<TutorialId>();
 let version = 0;
 let feedback = '';
 const listeners = new Set<() => void>();
@@ -41,7 +44,7 @@ export function requestTutorial(id: TutorialId) {
 }
 export function resumeTutorialInArea(area: string | null) {
   if (active && lessonById(active).area === area) return;
-  const lesson = lessons.find(l => l.area === area && progress[l.id]?.status === 'active');
+  const lesson = lessons.find(l => l.area === area && openedThisRun.has(l.id) && progress[l.id]?.status === 'active');
   if (lesson) startTutorial(lesson.id, progress[lesson.id]!.context.deck, false);
 }
 export function startTutorial(id: TutorialId, deck: DeckId = 'A', replay = true) {
@@ -51,6 +54,7 @@ export function startTutorial(id: TutorialId, deck: DeckId = 'A', replay = true)
     progress[id] = { status: 'active', step: 0, context: { deck, peer: deck === 'A' || deck === 'C' ? 'B' : 'A' } };
   }
   active = id;
+  openedThisRun.add(id);
   feedback = '';
   persist();
 }

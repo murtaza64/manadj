@@ -216,7 +216,7 @@ export default function Library({
   }, []);
   // Tour activity (feature-tour #282): Sets and Sessions are tour
   // sections of their own, living inside the Library — announce which
-  // inner pane is up so their coach marks fire on first entry.
+  // inner pane is up so a Settings replay lands on the right section.
   useEffect(() => {
     setLibrarySubview(
       selectedView === 'set' ? 'sets' : selectedView === 'session' ? 'sessions' : null

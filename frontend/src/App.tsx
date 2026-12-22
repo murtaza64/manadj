@@ -58,7 +58,7 @@ import { TutorialController } from './tutorials/TutorialController';
 import LearnDecksCoach from './learn/LearnDecksCoach';
 import { learnRequestedByUrl, openLearnDecks, subscribeLearnDecks, isLearnDecksOpen, closeLearnDecks } from './learn/learnStore';
 import { OPEN_TUTORIAL_EVENT } from './tutorials/tutorialState';
-import { setTourArea, type TourArea } from './tour/tourState';
+import { OPEN_TOUR_EVENT, setTourArea, type TourArea } from './tour/tourState';
 
 /** Where each mode lands in the tour's section map (feature-tour #282):
  * the legacy pair editor counts as the mix editor's area. */
@@ -176,7 +176,7 @@ function App() {
   useEffect(installNoFocusRule, []);
 
   // Tour activity (feature-tour #282): tell the tour where the user is;
-  // TourController auto-starts unseen sections' coach marks from this.
+  // TourController serves explicit Settings replays only.
   useEffect(() => {
     setTourArea(settingsOpen ? 'settings' : TOUR_AREA_BY_MODE[view]);
   }, [view, settingsOpen]);
@@ -208,6 +208,11 @@ function App() {
     const open = (event: Event) => setView((event as CustomEvent).detail === 'performance' ? 'performance' : 'routine');
     window.addEventListener(OPEN_TUTORIAL_EVENT, open);
     return () => window.removeEventListener(OPEN_TUTORIAL_EVENT, open);
+  }, []);
+  useEffect(() => {
+    const open = (event: Event) => setView((event as CustomEvent<AppMode>).detail);
+    window.addEventListener(OPEN_TOUR_EVENT, open);
+    return () => window.removeEventListener(OPEN_TOUR_EVENT, open);
   }, []);
 
   // A Take review request (Transition history row) opens the editor; the

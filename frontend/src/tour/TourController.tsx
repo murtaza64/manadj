@@ -1,27 +1,17 @@
 /**
  * TourController (feature-tour #282): mounts once in App, above the view
- * switch. Watches where the user is (tourState activity stores), auto-
- * starts an unseen section's coach marks on first entry, and serves
- * explicit replays from the TopBar ? menu.
- *
- * First-run interplay (story 4): auto-start holds off while anything
- * wearing `data-tour-suppress` is in the DOM (the onboarding welcome
- * screen's hook) or any keyboard overlay (dialog/menu/modal) is open —
- * it retries while the section stays current, so the tour begins right
- * after the welcome flow ends.
+ * switch, and serves explicit tour requests (Settings → Tour). Tours never
+ * start by themselves — not on first entry to a section, not after First
+ * run: a guest at someone else's decks should not get a coach-mark popup.
  */
 
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { hasKeyboardOverlay } from '../components/performance/performanceKeys';
 import { tourSection } from './steps';
 import { visibleSteps } from './anchors';
 import { TourOverlay } from './TourOverlay';
 import { activeTutorial, lessonById, subscribeTutorial, tutorialVersion } from '../tutorials/tutorialState';
 import {
-  activeTourSection,
-  allToursSkipped,
   consumeTourRequest,
-  isSectionSeen,
   markSectionSeen,
   pendingTourRequest,
   skipAllTours,
@@ -29,10 +19,6 @@ import {
   tourVersion,
   type TourSectionId,
 } from './tourState';
-
-function suppressed(): boolean {
-  return document.querySelector('[data-tour-suppress]') !== null || hasKeyboardOverlay();
-}
 
 export function TourController() {
   const tutorial = useSyncExternalStore(subscribeTutorial, tutorialVersion);
@@ -51,43 +37,32 @@ export function TourController() {
   }, [active, tutorial]);
 
   useEffect(() => {
-    // Explicit replay beats everything, including a tour already open.
+    // Explicit request only (Settings → Tour). Beats a tour already open.
     const incoming = pendingTourRequest();
     if (incoming) {
       consumeTourRequest();
       replayRef.current = incoming;
     }
     const requested = replayRef.current;
-    if (!requested && active) return;
-    const candidate = requested ?? activeTourSection();
-    if (candidate === null) return;
-    // First entry teaches a real Transition. Coach marks remain explicit replay.
-    if (!requested && candidate === 'edit') return;
-    if (!requested && (allToursSkipped() || isSectionSeen(candidate))) return;
-    const section = tourSection(candidate);
-    if (!section) return;
-    // Poll until the view's anchors are rendered (lazy panes, replay right
-    // after a mode switch) and — for auto-start — until the first-run
-    // welcome / open dialogs clear. Auto-start abandons if the user moves
-    // on; a replay gives up after a few seconds.
+    if (requested === null) return;
+    const section = tourSection(requested);
+    if (!section) {
+      replayRef.current = null;
+      return;
+    }
+    // Poll until the view's anchors are rendered (lazy panes, right after
+    // the mode switch); give up after a few seconds.
     let tries = 0;
     const timer = setInterval(() => {
-      if (!requested && activeTourSection() !== candidate) {
-        clearInterval(timer);
-        return;
-      }
-      if (!requested && suppressed()) return;
-      const lesson = activeTutorial();
-      if (!requested && lesson && lessonById(lesson).area === candidate) return;
-      if (requested && ++tries > 20) {
+      if (++tries > 20) {
         replayRef.current = null;
         clearInterval(timer);
         return;
       }
       if (visibleSteps(section.steps).length === 0) return;
-      if (requested) replayRef.current = null;
+      replayRef.current = null;
       clearInterval(timer);
-      setActive({ section: candidate, auto: !requested });
+      setActive({ section: requested, auto: false });
     }, 250);
     return () => clearInterval(timer);
   }, [version, active, tutorial]);

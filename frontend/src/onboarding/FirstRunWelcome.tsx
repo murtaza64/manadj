@@ -2,8 +2,7 @@
  * === 0) that has never finished or skipped First run gets a welcome
  * screen, then the Setup sequence — every registered guide in order
  * (Rekordbox import → tracks directory → Cue mode → …), each skippable.
- * When it closes, the feature tour takes over: the overlay wears
- * data-tour-suppress, so the tour starts the moment it unmounts. */
+ * Tours and tutorials do not follow it; they start from Settings only. */
 import { useEffect, useState } from 'react';
 import { getGuide, guideStatus, listGuides, saveSetupJourney, setGuideStatus, setupJourney, type SetupGuide } from '../setup/guides';
 import { SetupOverlay } from '../setup/SetupOverlay';

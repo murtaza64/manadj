@@ -112,3 +112,17 @@ it('waits for future anchors and pauses evidence outside the lesson or under dia
   act(() => reportTutorialAction({ type: 'load', deck: 'A' }));
   expect(tutorialProgress('keyboard')?.step).toBe(0);
 });
+
+it('a fresh launch never reopens a lesson left active in an earlier run', async () => {
+  vi.resetModules();
+  const values = new Map<string, string>([[TUTORIAL_STATE_KEY, JSON.stringify({
+    keyboard: { status: 'active', step: 2, context: { deck: 'A', peer: 'B' } },
+  })]]);
+  vi.stubGlobal('localStorage', { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => values.set(k, v) });
+  const fresh = await import('./tutorialState');
+  fresh.resumeTutorialInArea('performance');
+  expect(fresh.activeTutorial()).toBeNull();
+  fresh.requestTutorial('keyboard');
+  fresh.skipTutorial();
+  expect(fresh.activeTutorial()).toBeNull();
+});

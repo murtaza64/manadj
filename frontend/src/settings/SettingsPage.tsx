@@ -2,8 +2,8 @@ import { lazy, Suspense, useEffect, useState, useSyncExternalStore, type ReactNo
 import { useMixer, useMixerValue } from '../hooks/useMixer';
 import { TOUR_SECTIONS } from '../tour/steps';
 import { TutorialSettings } from '../tutorials/TutorialSettings';
+import { TourReplayList } from '../tour/TourReplayButton';
 import {
-  allToursSkipped,
   isSectionSeen,
   resetTourProgress,
   subscribeTour,
@@ -234,8 +234,7 @@ function FilterSettingsPanel() {
 }
 
 /** Tour reset (feature-tour #282, story 7): forget seen sections and the
- * skip-all flag, so every section's coach marks fire again on first entry.
- * Also the demo hook. Replays of single sections live in the TopBar ?. */
+ * skip-all flag. Tours start only from the replay list in this panel. */
 function KeyboardShortcutsPanel() {
   return (
     <div className="settings-section-heading">
@@ -259,18 +258,17 @@ function TourSettingsPanel() {
         <div>
           <h2>Tour</h2>
           <p>
-            Tours explain the interface. Tutorials teach through real actions.
-            Replay either from the ? button in the top bar.
+            Tours explain the interface; Tutorials (below) teach through real
+            actions. Neither opens by itself — start one here.
           </p>
         </div>
         <button className="btn btn-secondary" onClick={resetTourProgress}>
           Reset tour progress
         </button>
       </div>
+      <TourReplayList />
       <p className="settings-hint">
-        {allToursSkipped()
-          ? 'Tours are currently skipped — resetting turns them back on.'
-          : `${seenCount} of ${TOUR_SECTIONS.length} section tours seen. Resetting replays them on next visit.`}
+        {`${seenCount} of ${TOUR_SECTIONS.length} section tours seen. Resetting only clears this count.`}
       </p>
     </>
   );

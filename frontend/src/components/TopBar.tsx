@@ -23,7 +23,6 @@ import { isVisualizerOpen, toggleVisualizer } from '../visualizer/windowControl'
 import { VisualizerControlModal } from './VisualizerControlModal';
 import { AppFeedbackEntry } from '../feedback/AppFeedbackEntry';
 import { hasKeyboardOverlay, isQuantizeShortcut, isTypingTarget } from './performance/performanceKeys';
-import { TourReplayButton } from '../tour/TourReplayButton';
 import './TopBar.css';
 import { LocalLiveControl } from '../live/LocalLiveControl';
 
@@ -282,9 +281,6 @@ export function TopBar({
           <AudioOwnershipChip mode={mode} onModeChange={onModeChange} />
           <MidiBadge />
         </div>
-        <span className="topbar-divider" />
-        {/* Tour replay (feature-tour #282): every section's coach marks. */}
-        <TourReplayButton onModeChange={onModeChange} />
       </div>
     </header>
   );

@@ -34,8 +34,8 @@ export function TutorialController() {
     const update = () => {
       const suppressed = hasKeyboardOverlay() || !!document.querySelector('[data-tour-suppress]');
       setBlocked(suppressed);
-      if (!suppressed && activeTourSection() === 'edit' && document.querySelector('[data-tour="edit.picker"]')
-        && !tutorialProgress('transition')) startTutorial('transition');
+      // The Transition tutorial no longer starts on first entry to Edit;
+      // it opens from Settings → Tutorials only.
       const target = visible && !suppressed && targetSelector ? document.querySelector(targetSelector) : null;
       if (target === highlighted) return;
       highlighted?.classList.remove('tutorial-target');

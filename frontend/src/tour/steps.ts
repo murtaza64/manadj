@@ -22,7 +22,7 @@ export interface TourSection {
 }
 
 // Perform first (setup-guides #301): fresh installs open in PERFORM, so its
-// tour fires first and carries the Modes step; order is also the ? menu's.
+// tour fires first and carries the Modes step; order is also the Settings replay list's.
 export const TOUR_SECTIONS: TourSection[] = [
   {
     id: 'performance',

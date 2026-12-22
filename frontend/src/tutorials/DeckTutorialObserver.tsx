@@ -5,7 +5,7 @@ import { CHANNEL_IDS } from '../playback/mixer';
 import { audibleHolder } from '../playback/audibleSurface';
 import { activeTourSection } from '../tour/tourState';
 import { reportTutorialAction } from './engine';
-import { acceptTutorialEvent, activeTutorial, startTutorial, tutorialProgress } from './tutorialState';
+import { tutorialProgress } from './tutorialState';
 
 /** Subscribe to authoritative stores, not keys, optimistic cache, or capture's handler slot. */
 export function DeckTutorialObserver() {
@@ -20,16 +20,9 @@ export function DeckTutorialObserver() {
         const next = engine.getSnapshot();
         const old = previous; previous = next;
         if (activeTourSection() !== 'performance' || audibleHolder() !== 'shared' || next.loadState !== 'ready') return;
-        if (next.trackId !== old.trackId || old.loadState !== 'ready') {
-          const p = tutorialProgress('keyboard');
-          if (activeTutorial() !== 'keyboard' && (!p || p.status === 'active')) {
-            startTutorial('keyboard', deck, !p);
-            // The triggering Load is real even when the orientation Tour is
-            // still visible. Do not ask the user to perform it twice.
-            acceptTutorialEvent({ type: 'load', deck });
-          }
-          send('load');
-        }
+        // A Load never starts the Keyboard tutorial by itself: lessons open
+        // from Settings → Tutorials only. An active lesson still hears it.
+        if (next.trackId !== old.trackId || old.loadState !== 'ready') send('load');
         if (next.playing !== old.playing) send(next.playing ? 'play' : 'pause');
         if (old.previewing && !next.previewing && old.hotCuePreviewSlot === null) send('cue');
         if (next.pitchPercent !== old.pitchPercent) send('pitch');

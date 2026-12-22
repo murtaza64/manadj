@@ -128,7 +128,7 @@ export function activeTourSection(): TourSectionId | null {
   return baseArea;
 }
 
-// ── Replay requests (TopBar ? menu) ──────────────────────────────────────
+// ── Replay requests (Settings → Tour) ──────────────────────────────────────
 
 let requested: TourSectionId | null = null;
 
@@ -137,6 +137,11 @@ export function requestTour(section: TourSectionId): void {
   requested = section;
   notify();
 }
+
+/** Settings → Tour replay asks App to show the section's surface (the
+ * event detail is the target mode) before the tour waits for anchors. */
+export const OPEN_TOUR_EVENT = 'manadj:open-tour';
+
 
 export function pendingTourRequest(): TourSectionId | null {
   return requested;
