@@ -1242,7 +1242,7 @@ export default function Library({
         />
 
         {/* Main library area (filter + table; split panes when editing) */}
-        <div data-browse-area="tracks" data-tour="library.table" data-browse-focused={!sidebarFocused} onMouseDownCapture={() => { if (!splitView) setFocusedArea('main'); }} style={{
+        <div data-browse-area="tracks" data-learn="library" data-tour="library.table" data-browse-focused={!sidebarFocused} onMouseDownCapture={() => { if (!splitView) setFocusedArea('main'); }} style={{
           flex: 1,
           display: 'flex',
           flexDirection: 'column',

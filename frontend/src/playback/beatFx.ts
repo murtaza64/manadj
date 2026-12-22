@@ -523,3 +523,12 @@ function repeatSettingsOf(settings: Readonly<BeatFxSettings>): RepeatSettings {
     rollFadeMs: settings.rollFadeMs,
   };
 }
+
+/** One-button FX SELECT (DDJ-FLX4): the next/previous effect in panel
+ * order, wrapping; nothing selected starts at the first (or last). */
+export function cycleBeatFx(current: BeatFxEffectId | null, direction: 'next' | 'prev'): BeatFxEffectId {
+  const n = BEAT_FX_EFFECTS.length;
+  const i = current === null ? -1 : BEAT_FX_EFFECTS.indexOf(current);
+  if (i < 0) return direction === 'next' ? BEAT_FX_EFFECTS[0] : BEAT_FX_EFFECTS[n - 1];
+  return BEAT_FX_EFFECTS[(i + (direction === 'next' ? 1 : n - 1)) % n];
+}

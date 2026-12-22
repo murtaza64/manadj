@@ -458,6 +458,7 @@ export function DeckWaveform({
 
   return (
     <div
+      data-learn={`wave-${deck}`}
       className={`perf-wave-row deck-${deck.toLowerCase()}${showFocus ? ' focused' : ''}${machineHeld ? ' machine' : ''}`}
       {...dropHandlers}
       data-playback-state={visualState}
@@ -983,6 +984,7 @@ function MixZone({ track }: { track: Track | null }) {
         <button
           className={`player-button perf-mini perf-pfl${channel.pfl ? ' on' : ''}`}
           onClick={() => mixer.togglePfl(deck)}
+          data-learn="pfl"
           aria-label="PFL"
           title={
             channel.pfl
@@ -1004,6 +1006,7 @@ function MixZone({ track }: { track: Track | null }) {
         </button>
       </div>
       <HFader
+        learn="fader"
         label="VOL"
         kbd={keys.fader.toUpperCase()}
         fill
@@ -1020,6 +1023,7 @@ function MixZone({ track }: { track: Track | null }) {
       {/* Horizontal pitch: right = faster (grill decision — the vertical
           fader's hardware polarity died with the vertical fader). */}
       <HFader
+        learn="tempo"
         label="PITCH"
         accent={pitch !== 0}
         detent
@@ -1110,7 +1114,7 @@ function MixZone({ track }: { track: Track | null }) {
           </span>
         </span>
         <span className="perf-mix-spacer" />
-        <span className="perf-readout" title="Effective BPM (base × pitch × bend)">
+        <span className="perf-readout" data-learn="bpm" title="Effective BPM (base × pitch × bend)">
           <span
             className="perf-readout-val"
             style={{ color: getBpmColor(effective) ?? undefined }}
@@ -1127,6 +1131,7 @@ function MixZone({ track }: { track: Track | null }) {
             className={`player-button perf-mini perf-sync${syncStatus !== 'off' ? ' on' : ''}${hint === 'sync' || syncStatus === 'out-of-lock' || syncStatus === 'waiting' ? ' perf-match-hint' : ''}`}
             disabled={syncStatus === 'off' && (!ready || !track?.bpm)}
             onClick={() => onTempoAction('sync')}
+            data-learn="sync"
             aria-label="Sync tempo"
             aria-pressed={syncStatus !== 'off'}
             title={`${syncStatus === 'out-of-lock'
@@ -1196,6 +1201,7 @@ export function DeckPanel({
   return (
     <section
       data-tutorial-deck={deck}
+      data-learn={`deck-${deck}`}
       className={`perf-deckpanel deck-${deck.toLowerCase()}${mirrored ? ' mirrored' : ''}${
         focused ? ' focused' : ''
       }`}

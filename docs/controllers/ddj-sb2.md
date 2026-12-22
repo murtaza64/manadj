@@ -4,6 +4,8 @@ The desktop app detects a MIDI port containing `DDJ-SB2`. Check the model
 in Controller Check. The app requests the hardware positions on connection.
 Jog response and audio output order still need a hardware check.
 
+Teaching someone? See [Learn the decks](ddj-sb2-learn.md).
+
 ## Before playing
 
 1. Turn down the master and headphones. Plug in the controller and close other DJ software.

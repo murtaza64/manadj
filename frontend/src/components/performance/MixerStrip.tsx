@@ -111,6 +111,7 @@ export function Knob({
 
   return (
     <div
+      data-learn={control}
       className={`perf-knob${control ? ' perf-knob-colored' : ''}${className ? ` ${className}` : ''}${
         takeover ? ` perf-takeover perf-takeover-${takeover}` : ''
       }`}
@@ -168,6 +169,7 @@ export function Knob({
  * Deck identities.
  */
 export function HFader({
+  learn,
   label,
   kbd,
   id,
@@ -190,6 +192,7 @@ export function HFader({
 }: {
   label: string;
   kbd?: ReactNode;
+  learn?: string;
   id?: string;
   ariaLabel?: string;
   step?: number;
@@ -251,6 +254,7 @@ export function HFader({
       aria-valuenow={ariaLabel ? value : undefined}
       aria-disabled={ariaLabel ? disabled : undefined}
       tabIndex={ariaLabel ? (disabled ? -1 : 0) : undefined}
+      data-learn={learn}
       className={`perf-fader${accent ? ' accent' : ''}${disabled ? ' disabled' : ''}${takeover ? ` perf-takeover perf-takeover-${takeover}` : ''}`}
       title={title}
       onPointerDown={(e) => {
@@ -659,7 +663,7 @@ export function MixerStrip({
         {deckCount === 4 && <XfAssign deck="C" />}
         <XfAssign deck="A" />
       </div>
-      <div className="perf-xf-fader">
+      <div data-learn="crossfader" className="perf-xf-fader">
         <HFader
           label="X-FADER"
           min={-1}

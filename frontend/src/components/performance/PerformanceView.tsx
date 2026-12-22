@@ -227,6 +227,7 @@ export function PerformanceView() {
   return (
     <div
       ref={rootRef}
+      data-learn="performance"
       className={`perf-root${hintsOn ? '' : ' kbd-hints-off'}`}
       data-deck-count={deckCount}
       data-view-active={viewActive}

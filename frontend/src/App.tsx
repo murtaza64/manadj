@@ -55,6 +55,8 @@ import { PhonePairPrompt } from './settings/PhonePairPrompt';
 import { TourController } from './tour/TourController';
 import { HelpViewer } from './help/HelpViewer';
 import { TutorialController } from './tutorials/TutorialController';
+import LearnDecksCoach from './learn/LearnDecksCoach';
+import { learnRequestedByUrl, openLearnDecks, subscribeLearnDecks, isLearnDecksOpen, closeLearnDecks } from './learn/learnStore';
 import { OPEN_TUTORIAL_EVENT } from './tutorials/tutorialState';
 import { setTourArea, type TourArea } from './tour/tourState';
 
@@ -87,6 +89,7 @@ const MODE_KEY = 'manadj-app-mode';
 // remembered one); otherwise restore the last mode. Fresh installs open in
 // PERFORM (setup-guides #301).
 function initialMode(): AppMode | 'settings' {
+  if (learnRequestedByUrl(window.location.search) !== false) return 'performance';
   const requestedView = new URLSearchParams(window.location.search).get('view');
   const storedView = localStorage.getItem(MODE_KEY);
   for (const mode of [requestedView, storedView]) {
@@ -121,7 +124,8 @@ function App() {
     return mode === 'settings' ? 'performance' : mode;
   });
   const [settingsOpen, setSettingsOpen] = useState(() =>
-    new URLSearchParams(window.location.search).get('settings') === '1' || initialMode() === 'settings'
+    learnRequestedByUrl(window.location.search) === false &&
+    (new URLSearchParams(window.location.search).get('settings') === '1' || initialMode() === 'settings')
   );
   // Trail compare stays closure-free (feedback #518): setView identity is
   // stable, so the event-handler effects below keep their current deps.
@@ -135,6 +139,17 @@ function App() {
     setViewState(mode);
     persistMode(mode);
   };
+  useEffect(() => {
+    const unsubscribe = subscribeLearnDecks(() => {
+      if (isLearnDecksOpen()) setView('performance');
+    });
+    const learn = learnRequestedByUrl(window.location.search);
+    if (learn !== false) openLearnDecks(learn);
+    return unsubscribe;
+  }, []);
+  useEffect(() => {
+    if (view !== 'performance' || settingsOpen) closeLearnDecks();
+  }, [view, settingsOpen]);
   const editingSet = view === 'routine' && arrangement !== null && !settingsOpen;
   useEffect(() => {
     const open = (event: Event) => {
@@ -338,6 +353,7 @@ function App() {
                    the lower panel, leaving visible deck modes active. */}
               <KeepAliveView active={view === 'performance'}>
                 <PerformanceView />
+                <LearnDecksCoach />
               </KeepAliveView>
               <KeepAliveView active={view === 'transition'}>
                 <TransitionEditor />

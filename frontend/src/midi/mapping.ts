@@ -214,8 +214,12 @@ export interface MappingFeedback {
 export interface Mapping {
   /** Case-sensitive substring matched against the MIDI input port's name. */
   portNameMatch: string;
-  /** Request initial hardware positions once per connected output. */
-  connectMessage?: readonly [number, number, number];
+  /** Request initial hardware positions once per connected output
+   * (a short message, or SysEx starting 0xF0). */
+  connectMessage?: readonly number[];
+  /** Sent to each connected output every intervalMs while attached
+   * (DDJ-FLX4 keep-alive SysEx). */
+  keepAlive?: { readonly message: readonly number[]; readonly intervalMs: number };
   bindings: readonly Binding[];
   /** LED Feedback addresses; absent = no (mapped) lights on the device. */
   feedback?: MappingFeedback;

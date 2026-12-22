@@ -64,7 +64,7 @@ export function TransportPair({
 
   return (
     <>
-      <button
+      <button data-learn="cue"
         onPointerDown={(e) => {
           if (!deckReadyNow(engine, loadedTrack?.id ?? null)) return;
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -87,7 +87,7 @@ export function TransportPair({
         {cueKbd}
       </button>
 
-      <button
+      <button data-learn="play"
         onClick={() => engine.togglePlay()}
         disabled={!canPlay}
         className={`player-button ${

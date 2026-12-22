@@ -11,7 +11,7 @@ export interface AudioRouteDefaults {
  * routes stays null and callers must require an explicit output pair.
  */
 export interface AudioDeviceMapping {
-  model: 'inpulse-300-mk2' | 'ddj-grv6' | 'ddj-sb2' | 'ddj-sb3';
+  model: 'inpulse-300-mk2' | 'ddj-grv6' | 'ddj-sb2' | 'ddj-sb3' | 'ddj-flx4';
   matches: readonly string[];
   routes: AudioRouteDefaults | null;
   verification: 'verified' | 'required';
@@ -46,6 +46,14 @@ const AUDIO_DEVICE_MAPPINGS: readonly AudioDeviceMapping[] = [
     matches: ['ddj-sb3'],
     // Mixxx documents outs 1-2 master / 3-4 headphones; unverified here.
     // Firmware: decks 3/4 only work while the host uses this interface.
+    routes: null,
+    verification: 'required',
+  },
+  {
+    model: 'ddj-flx4',
+    matches: ['ddj-flx4'],
+    // Mixxx and Pioneer document outs 1-2 master / 3-4 headphones;
+    // unverified here, so the user picks the pair.
     routes: null,
     verification: 'required',
   },

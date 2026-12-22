@@ -4,6 +4,7 @@ import { controllerAttached, controllerDetached } from './connectionStore';
 import { allOffMessages } from './feedback';
 import type { Mapping } from './mapping';
 import { controllerOutputAttached, controllerOutputDetached } from './outputStore';
+import { emitRawMidi } from './rawTap';
 import { initialDecoderState, translateMidiMessage } from './translator';
 import type { DecoderState } from './translator';
 
@@ -55,6 +56,9 @@ export function attachMidiController({
   onPortDetached,
 }: AttachMidiOptions): () => void {
   let disposed = false;
+  const needsSysex = mappings.some(
+    (m) => m.keepAlive !== undefined || m.connectMessage?.[0] === 0xf0
+  );
   let access: MIDIAccess | null = null;
   const attached = new Map<MIDIInput, () => void>();
 
@@ -67,6 +71,11 @@ export function attachMidiController({
     const onMessage = (event: MIDIMessageEvent) => {
       if (!event.data) return;
       onActivity?.();
+      emitRawMidi({
+        data: event.data,
+        portNameMatch: mapping.portNameMatch,
+        portName: input.name ?? '',
+      });
       const result = translateMidiMessage(event.data, state, mapping);
       state = result.state;
       for (const action of result.actions) onAction(action);
@@ -103,7 +112,19 @@ export function attachMidiController({
       mapping,
       send: (message) => output.send([...message]),
     });
+    let keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+    if (mapping.keepAlive) {
+      const { message, intervalMs } = mapping.keepAlive;
+      keepAliveTimer = setInterval(() => {
+        try {
+          if (output.state === 'connected') output.send([...message]);
+        } catch {
+          // No SysEx permission, or the port vanished: nothing to keep alive.
+        }
+      }, intervalMs);
+    }
     attachedOutputs.set(output, () => {
+      if (keepAliveTimer !== null) clearInterval(keepAliveTimer);
       controllerOutputDetached(output.id);
       // Darken every mapped light; best-effort (the port may already be
       // gone on unplug — only dispose/release is guaranteed deliverable).
@@ -228,7 +249,12 @@ export function attachMidiController({
     );
     watchdogTimer = watchdog;
 
-    navigator.requestMIDIAccess().then(
+    // SysEx only when a Mapping needs it (DDJ-FLX4 keep-alive); if the
+    // grant is refused, fall back to plain access so input still works.
+    const request = needsSysex
+      ? navigator.requestMIDIAccess({ sysex: true }).catch(() => navigator.requestMIDIAccess())
+      : navigator.requestMIDIAccess();
+    request.then(
       (midiAccess) => {
         clearTimeout(watchdog);
         // First success wins — even a watchdogged attempt that settles

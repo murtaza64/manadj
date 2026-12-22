@@ -115,6 +115,8 @@ export type ButtonTarget =
    * A–D/SP/MST target: SELECT swaps the live effect, ON/OFF gates the section,
    * and BEAT ◄ ► walks the global echo ladder. */
   | { control: 'beat-fx-select'; effect: BeatFxEffectId | null }
+  /** One-button FX SELECT (DDJ-FLX4): step through the effect list. */
+  | { control: 'beat-fx-cycle'; direction: 'next' | 'prev' }
   | { control: 'beat-fx-target'; target: BeatFxTarget }
   | { control: 'beat-fx-on-off' }
   | { control: 'beat-fx-beats'; change: 'halve' | 'double' }

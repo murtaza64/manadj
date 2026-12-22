@@ -22,7 +22,7 @@ import {
   ledStates,
 } from '../midi/feedback';
 import { effectiveBpm } from '../playback/tempo';
-import { connectedOutputs, subscribeOutputs } from '../midi/outputStore';
+import { sendFeedback, useFeedbackOutputs } from '../midi/ledClaim';
 import {
   audibleHolder,
   audibleTransportState,
@@ -104,7 +104,7 @@ function DeckFeedbackPublisher({
   // handlers (useGridEditActions) read, so lamp and behavior cannot drift.
   const { data: beatgrid, error: beatgridError } = useBeatgridData(loadedTrack?.id ?? null);
   const hasBeatgrid = loadedTrack != null && !beatgridError && beatgrid != null;
-  const outputs = useSyncExternalStore(subscribeOutputs, connectedOutputs);
+  const outputs = useFeedbackOutputs();
 
   const assignedPads = useMemo(
     () => new Set((loadedTrack ? (hotCues ?? []) : []).map((cue) => cue.slot_number)),
@@ -189,7 +189,7 @@ function DeckFeedbackPublisher({
     for (const output of outputs) {
       if (!output.mapping.feedback) continue;
       for (const message of encodeDeckLeds(output.mapping.feedback, deck, states)) {
-        output.send(message);
+        sendFeedback(output, message);
       }
     }
   }, [
@@ -232,14 +232,14 @@ function DeckFeedbackPublisher({
  */
 function AssistantFeedbackPublisher() {
   const follows = useFollowFlags();
-  const outputs = useSyncExternalStore(subscribeOutputs, connectedOutputs);
+  const outputs = useFeedbackOutputs();
   useEffect(() => {
     if (outputs.length === 0) return;
     const lit = assistantLedLit(follows);
     for (const output of outputs) {
       if (!output.mapping.feedback) continue;
       for (const message of encodeAssistantLed(output.mapping.feedback, lit)) {
-        output.send(message);
+        sendFeedback(output, message);
       }
     }
   }, [follows, outputs]);
@@ -253,7 +253,7 @@ function AssistantFeedbackPublisher() {
 function BeatFxFeedbackPublisher() {
   const section = useMixerValue((m) => m.getBeatFxSection());
   const focus = useControlFocus();
-  const outputs = useSyncExternalStore(subscribeOutputs, connectedOutputs);
+  const outputs = useFeedbackOutputs();
   useEffect(() => {
     if (outputs.length === 0) return;
     for (const output of outputs) {
@@ -263,7 +263,7 @@ function BeatFxFeedbackPublisher() {
         ...encodeBeatFxBeat(output.mapping.feedback, section.beats),
         ...encodeBeatFxEngageLeds(output.mapping.feedback, section, focus),
       ]) {
-        output.send(message);
+        sendFeedback(output, message);
       }
     }
   }, [section, focus, outputs]);

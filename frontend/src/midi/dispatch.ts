@@ -7,6 +7,7 @@ import {
   audibleTransport,
 } from '../playback/audibleSurface';
 import type { SurfaceJog } from '../playback/audibleSurface';
+import { cycleBeatFx } from '../playback/beatFx';
 import { CHANNEL_IDS } from '../playback/mixer';
 import type { ChannelId } from '../playback/mixer';
 import { PITCH_RANGE_PERCENT } from '../playback/tempo';
@@ -289,6 +290,13 @@ function dispatchButton(target: ButtonAction['target'], edge: 'down' | 'up'): vo
       // the previously selected implementation.
       if (edge !== 'down') return;
       midiMixerControls()?.selectBeatFx(target.effect);
+      return;
+    }
+    case 'beat-fx-cycle': {
+      if (edge !== 'down') return;
+      const controls = midiMixerControls();
+      if (!controls) return;
+      controls.selectBeatFx(cycleBeatFx(controls.getBeatFxSection().selected, target.direction));
       return;
     }
     case 'beat-fx-engage': {

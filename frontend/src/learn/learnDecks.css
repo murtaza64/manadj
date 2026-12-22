@@ -1,0 +1,89 @@
+/* Leave room below the surface for the fixed card, even when the top bar wraps. */
+.perf-root:has(+ .learn-decks) {
+  max-height: calc(100% - 188px);
+  overflow: auto;
+}
+.learn-decks {
+  position: fixed;
+  bottom: 8px;
+  right: 8px;
+  z-index: var(--z-overlay);
+  box-sizing: border-box;
+  width: min(390px, calc(100vw - 16px));
+  max-height: 172px;
+  overflow: auto;
+  padding: 10px;
+  background: var(--crust);
+  color: var(--text);
+  border: 1px solid #00e5ff;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.learn-decks.learn-left { left: 8px; right: auto; }
+.learn-decks__bar, .learn-decks__nav, .learn-panel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px;
+  font-size: 12px;
+}
+.learn-decks__nav { margin-top: 8px; }
+.learn-decks button { font: inherit; padding: 4px 6px; cursor: pointer; }
+.learn-decks button:disabled { opacity: .5; cursor: default; }
+.learn-decks p { margin: 5px 0; }
+.learn-decks__line { font-size: 15px; font-weight: 700; }
+.learn-decks__hint { color: #ffba00; }
+.learn-decks__progress, .learn-panel__big { color: #00e5ff; font-weight: 700; }
+.learn-panel__big { margin-left: 4px; }
+[data-learn][data-coached] {
+  outline: 3px solid #00e5ff !important;
+  outline-offset: -3px;
+  box-shadow: inset 0 0 10px #00e5ff, 0 0 6px #00e5ff;
+}
+.learn-meter {
+  position: relative;
+  width: 100%;
+  height: 22px;
+  border-radius: 11px;
+  background: #2a2c36;
+  overflow: hidden;
+}
+.learn-meter__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(90deg, #4cd685, #e9d34c 75%, #ff5d5d);
+}
+.learn-meter__center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: #7ee2a8;
+}
+.learn-meter__dot {
+  position: absolute;
+  top: 2px;
+  width: 18px;
+  height: 18px;
+  margin-left: -9px;
+  border-radius: 50%;
+  background: #fff;
+}
+.learn-count { display: flex; gap: 0.6rem; }
+.learn-count__beat {
+  display: grid;
+  place-items: center;
+  width: 1.65em;
+  height: 1.65em;
+  border-radius: 12px;
+  border: 2px solid #343744;
+  font-size: 1.3em;
+  font-weight: 700;
+  color: #9a9daa;
+}
+.learn-count__beat.is-one { border-color: #ff2d55; }
+.learn-count__beat.is-now { background: #00e5ff; color: #111; border-color: #00e5ff; }
+.learn-count__beat.is-one.is-now { background: #ff2d55; border-color: #ff2d55; color: #fff; }

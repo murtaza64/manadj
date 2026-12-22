@@ -79,3 +79,9 @@ A MIDI Controller layer: plug in the Inpulse 300 MK2 and its jogs, pads, transpo
 
 [Controller mapping and hardware checklist](../controllers/ddj-sb2.md).
 Port: never (desktop Web MIDI bridge and desktop mixer controls only).
+
+## Learn the decks
+
+[Performance coach for the DDJ-SB2 and DDJ-FLX4](../controllers/ddj-sb2-learn.md)
+
+Port: never (these lessons use desktop Web MIDI and the desktop Performance controls).

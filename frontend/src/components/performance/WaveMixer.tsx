@@ -19,7 +19,7 @@ export function WaveMixer({ strip, trim }: { strip: AutomationChannelValues; tri
       {knobs.map(([label, control, value]) => {
         const dial = knobAppearance(control, value, null, waveform);
         return (
-          <span key={control} style={dial.style as CSSProperties}>
+          <span key={control} data-learn={control} style={dial.style as CSSProperties}>
             <i style={{ backgroundImage: dial.arcBackground }}>
               <b style={{ transform: `rotate(${dial.angle}deg)` }} />
             </i>
@@ -27,7 +27,7 @@ export function WaveMixer({ strip, trim }: { strip: AutomationChannelValues; tri
           </span>
         );
       })}
-      <div className="wave-mixer-fader">
+      <div data-learn="fader" className="wave-mixer-fader">
         <b style={{ bottom: `${strip.fader * 100}%` }} />
       </div>
     </div>

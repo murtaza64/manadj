@@ -1,4 +1,4 @@
-export type JogProfile = 'grv6' | 'ddj-sb2' | 'ddj-sb3';
+export type JogProfile = 'grv6' | 'ddj-sb2' | 'ddj-sb3' | 'ddj-flx4';
 
 /**
  * Pioneer DDJ jog behavior (GRV6, SB3): touch-edge-started scratch, device
@@ -6,7 +6,7 @@ export type JogProfile = 'grv6' | 'ddj-sb2' | 'ddj-sb3';
  * differs per device; behavior does not.
  */
 export function isPioneerJog(profile: JogProfile | undefined): boolean {
-  return profile === 'grv6' || profile === 'ddj-sb2' || profile === 'ddj-sb3';
+  return profile === 'grv6' || profile === 'ddj-sb2' || profile === 'ddj-sb3' || profile === 'ddj-flx4';
 }
 
 export interface JogCalibration {

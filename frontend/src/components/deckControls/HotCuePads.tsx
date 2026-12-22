@@ -35,7 +35,7 @@ export function HotCuePads({ padKbd }: { padKbd?: (slot: number) => ReactNode })
           />
         );
         return padKbd ? (
-          <span key={slot} className="perf-pad-wrap">
+          <span key={slot} data-learn={`pad-${slot}`} className="perf-pad-wrap">
             {pad}
             {padKbd(slot)}
           </span>
